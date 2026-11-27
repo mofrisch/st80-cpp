@@ -1,0 +1,102 @@
+#include "heap.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <utility>
+
+namespace st80 {
+
+Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
+    objects_.push_back(allocate({klass, Format::instance, fieldCount, 0}));
+    return Oop(objects_.size());
+}
+
+Oop Heap::newCompiledMethod(
+    Oop klass, std::span<const Oop> literals, std::span<const std::byte> bytecodes) {
+    auto storage = allocate({klass, Format::compiledMethod, literals.size(), bytecodes.size()});
+    std::ranges::copy(literals, slots(storage.get()).begin());
+    std::ranges::copy(bytecodes, code(storage.get()).begin());
+    objects_.push_back(std::move(storage));
+    return Oop(objects_.size());
+}
+
+Oop Heap::classOf(Oop object) const {
+    return header(block(object)).klass;
+}
+
+void Heap::setClass(Oop object, Oop klass) {
+    if (klass != Oop{}) {
+        static_cast<void>(block(klass));
+    }
+    header(block(object)).klass = klass;
+}
+
+std::span<Oop> Heap::fields(Oop object) {
+    return slots(block(object, Format::instance));
+}
+
+std::span<const Oop> Heap::literals(Oop method) const {
+    return slots(block(method, Format::compiledMethod));
+}
+
+std::span<const std::byte> Heap::bytecodes(Oop method) const {
+    return code(block(method, Format::compiledMethod));
+}
+
+std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
+    if (metadata.klass != Oop{}) {
+        static_cast<void>(block(metadata.klass));
+    }
+    constexpr auto capacity = std::numeric_limits<std::size_t>::max() - sizeof(Header);
+    if (metadata.bytecodeCount > capacity ||
+        metadata.slotCount > (capacity - metadata.bytecodeCount) / sizeof(Oop)) {
+        throw std::length_error("Smalltalk object size overflow");
+    }
+
+    const auto size = sizeof(Header) + metadata.slotCount * sizeof(Oop) + metadata.bytecodeCount;
+    auto storage = std::make_unique_for_overwrite<std::byte[]>(size);
+    std::construct_at(reinterpret_cast<Header*>(storage.get()), metadata);
+    if (metadata.slotCount != 0) {
+        new (storage.get() + sizeof(Header)) Oop[metadata.slotCount]{};
+    }
+    return storage;
+}
+
+std::byte* Heap::block(Oop object) const {
+    if (object.index_ == 0 || object.index_ > objects_.size()) {
+        throw std::out_of_range("Invalid Smalltalk object handle");
+    }
+    return objects_[object.index_ - 1].get();
+}
+
+std::byte* Heap::block(Oop object, Format expected) const {
+    auto* storage = block(object);
+    if (header(storage).format != expected) {
+        throw std::invalid_argument("Unexpected Smalltalk object format");
+    }
+    return storage;
+}
+
+Heap::Header& Heap::header(std::byte* storage) {
+    return *std::launder(reinterpret_cast<Header*>(storage));
+}
+
+std::span<Oop> Heap::slots(std::byte* storage) {
+    const auto count = header(storage).slotCount;
+    if (count == 0) {
+        return {};
+    }
+    return {std::launder(reinterpret_cast<Oop*>(storage + sizeof(Header))), count};
+}
+
+std::span<std::byte> Heap::code(std::byte* storage) {
+    const auto& metadata = header(storage);
+    return {
+        storage + sizeof(Header) + metadata.slotCount * sizeof(Oop),
+        metadata.bytecodeCount
+    };
+}
+
+} // namespace st80
