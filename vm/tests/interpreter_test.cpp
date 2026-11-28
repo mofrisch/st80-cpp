@@ -62,4 +62,25 @@ int main() {
     expectFailure(std::array{send}, "SendUnary requires a selector index");
     expectFailure(std::array{send, std::byte{1}}, "SendUnary requires a receiver on the stack");
     expectFailure(sendCode, "Message not understood");
+
+    const auto sendOne = static_cast<std::byte>(Opcode::sendOne);
+    const auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
+    const auto argumentSelector = heap.newInstance({}, 0);
+    const std::array returnArgument{pushArgument, std::byte{0}, ret};
+    const auto echoMethod = heap.newCompiledMethod({}, {}, returnArgument);
+    heap.installMethod(secondClass, argumentSelector, echoMethod);
+
+    const std::array sendArgument{push, std::byte{0}, push, std::byte{1},
+                                  sendOne, std::byte{2}, ret};
+    const auto echoCaller = heap.newCompiledMethod(
+        {}, std::array{receiver, first, argumentSelector}, sendArgument);
+    if (st80::executeMethod(heap, echoCaller) != first) {
+        throw std::runtime_error("SendOne must return the argument read by the called method");
+    }
+
+    expectFailure(std::array{pushArgument}, "PushArgument requires an argument index");
+    expectFailure(returnArgument, "Argument index out of range");
+    expectFailure(std::array{sendOne}, "SendOne requires a selector index");
+    expectFailure(std::array{push, std::byte{0}, sendOne, std::byte{1}},
+                  "SendOne requires a receiver and an argument on the stack");
 }
