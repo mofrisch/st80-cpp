@@ -33,6 +33,21 @@ void Heap::setClass(Oop object, Oop klass) {
     header(block(object)).klass = klass;
 }
 
+void Heap::installMethod(Oop klass, Oop selector, Oop method) {
+    static_cast<void>(block(klass, Format::instance));
+    static_cast<void>(block(selector));
+    static_cast<void>(block(method, Format::compiledMethod));
+    methods_.insert_or_assign({klass.index_, selector.index_}, method);
+}
+
+std::optional<Oop> Heap::lookupMethod(Oop klass, Oop selector) const {
+    const auto entry = methods_.find({klass.index_, selector.index_});
+    if (entry == methods_.end()) {
+        return std::nullopt;
+    }
+    return entry->second;
+}
+
 std::span<Oop> Heap::fields(Oop object) {
     return slots(block(object, Format::instance));
 }

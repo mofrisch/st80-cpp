@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <memory>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace st80 {
@@ -36,6 +39,9 @@ public:
     // Allows classes to refer to each other during bootstrap.
     void setClass(Oop object, Oop klass);
 
+    void installMethod(Oop klass, Oop selector, Oop method);
+    [[nodiscard]] std::optional<Oop> lookupMethod(Oop klass, Oop selector) const;
+
     // Views remain valid for the lifetime of the heap.
     [[nodiscard]] std::span<Oop> fields(Oop object);
     [[nodiscard]] std::span<const Oop> literals(Oop method) const;
@@ -60,6 +66,7 @@ private:
     static std::span<std::byte> code(std::byte* storage);
 
     std::vector<std::unique_ptr<std::byte[]>> objects_;
+    std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
 };
 
 } // namespace st80

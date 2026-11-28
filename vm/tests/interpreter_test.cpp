@@ -38,4 +38,28 @@ int main() {
     expectFailure(std::array{ret}, "ReturnTop requires a value on the stack");
     expectFailure(std::array{std::byte{0xff}}, "Unknown opcode");
     expectFailure(std::array{push, std::byte{0}}, "Method ended without ReturnTop");
+
+    const auto send = static_cast<std::byte>(Opcode::sendUnary);
+    const auto firstClass = heap.newInstance({}, 0);
+    const auto secondClass = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(firstClass, 0);
+    const std::array sendCode{push, std::byte{0}, send, std::byte{1}, ret};
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendCode);
+    const std::array returnLiteral{push, std::byte{0}, ret};
+    const auto firstMethod = heap.newCompiledMethod({}, std::array{first}, returnLiteral);
+    heap.installMethod(firstClass, selector, firstMethod);
+    heap.installMethod(secondClass, selector, method);
+
+    if (st80::executeMethod(heap, caller) != first) {
+        throw std::runtime_error("Send must return the first class's method result");
+    }
+    heap.setClass(receiver, secondClass);
+    if (st80::executeMethod(heap, caller) != second) {
+        throw std::runtime_error("Send must use the receiver's current class");
+    }
+
+    expectFailure(std::array{send}, "SendUnary requires a selector index");
+    expectFailure(std::array{send, std::byte{1}}, "SendUnary requires a receiver on the stack");
+    expectFailure(sendCode, "Message not understood");
 }
