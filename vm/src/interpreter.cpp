@@ -2,10 +2,18 @@
 #include "primitives.hpp"
 
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace st80 {
 namespace {
+
+enum class PushSource { field, argument, literal };
+
+bool inOpcodeRange(std::size_t opcode, Opcode start, std::size_t size) {
+    const auto first = std::to_underlying(start);
+    return opcode >= first && opcode < first + size;
+}
 
 Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* input,
                   Oop method, Oop receiver,
@@ -17,92 +25,134 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
     std::vector<Oop> stack;
     std::size_t pc = 0;
 
-    const auto readOperand = [&](std::span<const Oop> values, const char* missingIndex,
-                                 const char* invalidIndex) {
+    const auto readByte = [&](const char* missingOperand) {
         if (pc == code.size()) {
-            throw std::runtime_error(missingIndex);
+            throw std::runtime_error(missingOperand);
         }
-        const auto index = std::to_integer<std::size_t>(code[pc++]);
+        return std::to_integer<std::size_t>(code[pc++]);
+    };
+
+    const auto atIndex = [](std::span<const Oop> values, std::size_t index, const char* invalidIndex) {
         if (index >= values.size()) {
             throw std::runtime_error(invalidIndex);
         }
         return values[index];
     };
 
+    const auto pushIndexed = [&](PushSource source, std::size_t index) {
+        switch (source) {
+        case PushSource::field:
+            if (receiver == Oop{}) {
+                throw std::runtime_error("PushField requires a receiver");
+            }
+            stack.push_back(atIndex(heap.fields(receiver), index, "Field index out of range"));
+            break;
+        case PushSource::argument:
+            stack.push_back(atIndex(arguments, index, "Argument index out of range"));
+            break;
+        case PushSource::literal:
+            stack.push_back(atIndex(literals, index, "Literal index out of range"));
+            break;
+        default:
+            throw std::runtime_error("Unsupported extended push type");
+        }
+    };
+
+    const auto jumpIfFalse = [&](std::size_t offset) {
+        if (stack.empty()) {
+            throw std::runtime_error("JumpIfFalse requires a condition on the stack");
+        }
+        if (offset >= code.size() - pc) {
+            throw std::runtime_error("JumpIfFalse target out of range");
+        }
+        const auto condition = heap.asBoolean(stack.back());
+        if (!condition.has_value()) {
+            throw std::runtime_error("JumpIfFalse requires a Boolean condition");
+        }
+        stack.pop_back();
+        if (!*condition) {
+            pc += offset;
+        }
+    };
+
+    const auto send = [&](std::size_t argumentCount, std::size_t selectorIndex) {
+        if (argumentCount > 1) {
+            throw std::runtime_error("Unsupported send argument count");
+        }
+        const auto selector = atIndex(literals, selectorIndex, "Literal index out of range");
+        if (stack.size() <= argumentCount) {
+            throw std::runtime_error(argumentCount == 0 ? "SendUnary requires a receiver on the stack"
+                : "SendOne requires a receiver and an argument on the stack");
+        }
+
+        // At a send, the receiver is already on the stack immediately below its arguments.
+        const auto receiverIndex = stack.size() - argumentCount - 1;
+        const auto sendReceiver = stack[receiverIndex];
+        const auto target = heap.lookupMethod(heap.classOf(sendReceiver), selector);
+        if (!target) {
+            throw std::runtime_error("Message not understood");
+        }
+        const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
+        const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
+        const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
+                                         sendArguments, input);
+
+        // The argument view borrows the caller's stack. Run the fallback before shrinking it.
+        // Keeping the result in the receiver's slot preserves all older stack entries.
+        stack[receiverIndex] = result ? *result
+            : executeMethod(heap, allocationHeap, input, *target, sendReceiver, sendArguments);
+        stack.resize(receiverIndex + 1);
+    };
+
     while (pc < code.size()) {
-        const auto opcode = static_cast<Opcode>(code[pc++]);
-        switch (opcode) {
-        case Opcode::pushLiteral:
-            stack.push_back(readOperand(literals, "PushLiteral requires a literal index",
-                                        "Literal index out of range"));
-            break;
-        case Opcode::pushArgument:
-            stack.push_back(readOperand(arguments, "PushArgument requires an argument index",
-                                        "Argument index out of range"));
-            break;
+        const auto opcode = std::to_integer<std::size_t>(code[pc++]);
+        if (inOpcodeRange(opcode, Opcode::pushField, 16)) {
+            pushIndexed(PushSource::field, opcode & 0x0F);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::pushArgument, 16)) {
+            pushIndexed(PushSource::argument, opcode & 0x0F);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::pushLiteral, 32)) {
+            pushIndexed(PushSource::literal, opcode & 0x1F);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::jumpIfFalse, 8)) {
+            jumpIfFalse((opcode & 0x07) + 1);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::longJumpIfFalse, 4)) {
+            const auto low = readByte("JumpIfFalse requires a jump offset");
+            jumpIfFalse(((opcode & 0x03) << 8) | low);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::sendUnary, 32)) {
+            send((opcode - std::to_underlying(Opcode::sendUnary)) >> 4, opcode & 0x0F);
+            continue;
+        }
+
+        switch (static_cast<Opcode>(opcode)) {
         case Opcode::pushReceiver:
             if (receiver == Oop{}) {
                 throw std::runtime_error("PushReceiver requires a receiver");
             }
             stack.push_back(receiver);
             break;
-        case Opcode::pushField:
-            if (receiver == Oop{}) {
-                throw std::runtime_error("PushField requires a receiver");
-            }
-            stack.push_back(readOperand(heap.fields(receiver), "PushField requires a field index",
-                                        "Field index out of range"));
-            break;
-        case Opcode::jumpIfFalse: {
-            if (pc == code.size()) {
-                throw std::runtime_error("JumpIfFalse requires a jump offset");
-            }
-            if (stack.empty()) {
-                throw std::runtime_error("JumpIfFalse requires a condition on the stack");
-            }
-            const auto offset = std::to_integer<std::size_t>(code[pc++]);
-            if (offset >= code.size() - pc) {
-                throw std::runtime_error("JumpIfFalse target out of range");
-            }
-            const auto condition = heap.asBoolean(stack.back());
-            if (!condition.has_value()) {
-                throw std::runtime_error("JumpIfFalse requires a Boolean condition");
-            }
-            stack.pop_back();
-            if (!*condition) {
-                pc += offset;
-            }
+        case Opcode::extendedPush: {
+            const auto descriptor = readByte("Extended push requires a descriptor");
+            pushIndexed(static_cast<PushSource>(descriptor >> 6), descriptor & 0x3F);
             break;
         }
-        case Opcode::sendUnary:
-        case Opcode::sendOne: {
-            const bool unary = opcode == Opcode::sendUnary;
-            const std::size_t argumentCount = unary ? 0 : 1;
-            const auto selector = readOperand(literals,
-                unary ? "SendUnary requires a selector index" : "SendOne requires a selector index",
-                "Literal index out of range");
-            if (stack.size() <= argumentCount) {
-                throw std::runtime_error(unary ? "SendUnary requires a receiver on the stack"
-                                               : "SendOne requires a receiver and an argument on the stack");
-            }
-
-            // At a send, the receiver is already on the stack immediately below its arguments.
-            const auto receiverIndex = stack.size() - argumentCount - 1;
-            const auto sendReceiver = stack[receiverIndex];
-            const auto target = heap.lookupMethod(heap.classOf(sendReceiver), selector);
-            if (!target) {
-                throw std::runtime_error("Message not understood");
-            }
-            const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
-            const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
-            const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
-                                             sendArguments, input);
-
-            // The argument view borrows the caller's stack. Run the fallback before shrinking it.
-            // Keeping the result in the receiver's slot preserves all older stack entries.
-            stack[receiverIndex] = result ? *result
-                : executeMethod(heap, allocationHeap, input, *target, sendReceiver, sendArguments);
-            stack.resize(receiverIndex + 1);
+        case Opcode::extendedSend: {
+            const auto descriptor = readByte("Send requires a descriptor");
+            send(descriptor >> 5, descriptor & 0x1F);
+            break;
+        }
+        case Opcode::doubleExtendedSend: {
+            const auto argumentCount = readByte("Send requires an argument count");
+            const auto selectorIndex = readByte("Send requires a selector index");
+            send(argumentCount, selectorIndex);
             break;
         }
         case Opcode::popTop:

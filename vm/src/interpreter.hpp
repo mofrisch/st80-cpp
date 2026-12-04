@@ -6,17 +6,21 @@ namespace st80 {
 
 struct TerminalInput;
 
-// Indexed instructions take one operand byte immediately after the opcode.
+// Blue Book bytecodes. Compact instruction families start at the values listed here.
 enum class Opcode : unsigned char {
-    pushLiteral = 0x01, // Followed by one byte containing the zero-based literal index.
-    returnTop = 0x02,  // Returns the object at the top of this invocation's stack.
-    sendUnary = 0x03,  // Followed by a selector literal index. Replaces receiver with result.
-    sendOne = 0x04,    // Followed by a selector literal index. Replaces receiver and argument with result.
-    pushArgument = 0x05, // Followed by a zero-based argument index.
-    pushReceiver = 0x06, // Pushes the receiver of this invocation (Smalltalk self).
-    pushField = 0x07,    // Followed by a zero-based field index in the receiver.
-    jumpIfFalse = 0x08,  // Pops a Boolean and skips the given number of bytes if false.
-    popTop = 0x09        // Discards the object at the top of this invocation's stack.
+    pushField = 0x00,        // Low four bits select the receiver field.
+    pushArgument = 0x10,     // Low four bits select the argument in the temporary frame.
+    pushLiteral = 0x20,      // Low five bits select the literal.
+    pushReceiver = 0x70,
+    returnTop = 0x7C,
+    extendedPush = 0x80,
+    extendedSend = 0x83,
+    doubleExtendedSend = 0x84,
+    popTop = 0x87,
+    jumpIfFalse = 0x98,      // Low three bits encode the forward offset minus one.
+    longJumpIfFalse = 0xAC,  // Low two bits and the following byte encode the offset.
+    sendUnary = 0xD0,        // Low four bits select the selector literal.
+    sendOne = 0xE0           // Low four bits select the selector literal.
 };
 
 // Runs the entry method's bytecodes without a receiver or arguments.

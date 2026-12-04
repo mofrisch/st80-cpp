@@ -13,11 +13,13 @@ namespace st80 {
 namespace {
 
 constexpr std::string_view whitespace = " \t\r\n\f\v";
-constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
-constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
-constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
-constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
-constexpr auto sendUnary = static_cast<std::byte>(Opcode::sendUnary);
+
+// The compact Blue Book forms encode their operand in the low bits of the opcode.
+constexpr std::byte encode(Opcode opcode, unsigned operand = 0) {
+    return static_cast<std::byte>(static_cast<unsigned>(opcode) + operand);
+}
+
+constexpr auto returnTop = encode(Opcode::returnTop);
 
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(whitespace);
@@ -85,13 +87,12 @@ Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
     const auto value = parseSmallInteger(trim(block.substr(1, block.size() - 2)));
     const auto result = heap.newSmallInteger(objects.smallIntegerClass, value);
 
-    constexpr auto jumpIfFalse = static_cast<std::byte>(Opcode::jumpIfFalse);
-    // Skip the two bytes of pushLiteral and the single byte of returnTop.
-    constexpr std::byte skipTrueBranch{3};
+    // The short jump encodes the number of skipped bytes minus one.
+    constexpr unsigned trueBranchLength = 2; // One literal push and one return.
     constexpr std::array bytecodes{
-        pushLiteral, std::byte{0}, jumpIfFalse, skipTrueBranch,
-        pushLiteral, std::byte{1}, returnTop,
-        pushLiteral, std::byte{2}, returnTop,
+        encode(Opcode::pushLiteral, 0), encode(Opcode::jumpIfFalse, trueBranchLength - 1),
+        encode(Opcode::pushLiteral, 1), returnTop,
+        encode(Opcode::pushLiteral, 2), returnTop,
     };
     return heap.newCompiledMethod({}, std::array{condition, result, objects.nilObject}, bytecodes);
 }
@@ -122,7 +123,8 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
     const auto index = parseSmallInteger(trim(source));
     const auto indexLiteral = heap.newSmallInteger(objects.smallIntegerClass, index);
     constexpr std::array bytecodes{
-        pushArgument, std::byte{0}, pushLiteral, std::byte{0}, sendOne, std::byte{1}, returnTop,
+        encode(Opcode::pushArgument, 0), encode(Opcode::pushLiteral, 0),
+        encode(Opcode::sendOne, 1), returnTop,
     };
     const auto method = heap.newCompiledMethod({}, std::array{indexLiteral, objects.byteAtSelector},
                                                bytecodes);
@@ -143,14 +145,13 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         throw std::runtime_error(invalidMethod);
     }
 
-    constexpr auto popTop = static_cast<std::byte>(Opcode::popTop);
     std::vector<std::byte> bytecodes;
     while (true) {
         const auto returns = consumePrefix(source, "^");
         if (readIdentifier(source) != argument || readIdentifier(source) != "nextByte") {
             throw std::runtime_error(invalidMethod);
         }
-        bytecodes.insert(bytecodes.end(), {pushArgument, std::byte{0}, sendUnary, std::byte{0}});
+        bytecodes.insert(bytecodes.end(), {encode(Opcode::pushArgument, 0), encode(Opcode::sendUnary, 0)});
 
         const auto hasPeriod = consumePrefix(source, ".");
         if (returns) {
@@ -164,7 +165,7 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         if (!hasPeriod) {
             throw std::runtime_error(invalidMethod);
         }
-        bytecodes.push_back(popTop);
+        bytecodes.push_back(encode(Opcode::popTop));
     }
 }
 
@@ -186,8 +187,10 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
         const auto argument = parseSmallInteger(trim(message.substr(1)));
         const auto receiver = heap.newSmallInteger(objects.smallIntegerClass, value);
         const auto operand = heap.newSmallInteger(objects.smallIntegerClass, argument);
-        constexpr std::array bytecodes{pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
-                                       sendOne, std::byte{2}, returnTop};
+        constexpr std::array bytecodes{
+            encode(Opcode::pushLiteral, 0), encode(Opcode::pushLiteral, 1),
+            encode(Opcode::sendOne, 2), returnTop,
+        };
         return heap.newCompiledMethod({}, std::array{receiver, operand, objects.additionSelector},
                                       bytecodes);
     }
@@ -197,11 +200,11 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
     }
     const auto integer = heap.newSmallInteger(objects.smallIntegerClass, value);
     if (message.empty()) {
-        constexpr std::array bytecodes{pushLiteral, std::byte{0}, returnTop};
+        constexpr std::array bytecodes{encode(Opcode::pushLiteral, 0), returnTop};
         return heap.newCompiledMethod({}, std::array{integer}, bytecodes);
     }
 
-    constexpr std::array bytecodes{pushLiteral, std::byte{0}, sendUnary, std::byte{1}, returnTop};
+    constexpr std::array bytecodes{encode(Opcode::pushLiteral, 0), encode(Opcode::sendUnary, 1), returnTop};
     return heap.newCompiledMethod({}, std::array{integer, objects.yourselfSelector}, bytecodes);
 }
 

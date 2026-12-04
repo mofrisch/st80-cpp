@@ -20,17 +20,17 @@ namespace {
 
 using st80::Heap;
 using st80::test::expectResult;
-using st80::test::pushLiteral;
 using st80::test::returnLiteral;
 using st80::test::returnTop;
 using st80::test::sendOneAndReturn;
 using st80::test::sendUnary;
 using st80::test::sendUnaryAndReturn;
 
-constexpr auto jumpIfFalse = static_cast<std::byte>(st80::Opcode::jumpIfFalse);
+constexpr auto pushFirstArgument = std::byte{0x10};
+constexpr auto popTop = std::byte{0x87};
 constexpr std::array ifTrueAndReturn{
-    pushLiteral, std::byte{0}, jumpIfFalse, std::byte{3},
-    pushLiteral, std::byte{1}, returnTop, pushLiteral, std::byte{2}, returnTop,
+    std::byte{0x20}, std::byte{0x99}, std::byte{0x21},
+    std::byte{0x7C}, std::byte{0x22}, std::byte{0x7C},
 };
 
 void compilesSmallIntegerYourself() {
@@ -150,6 +150,13 @@ void expectScannerByte(std::string_view source, std::int64_t expectedByte) {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     const auto scanner = st80::loadBootstrapScanner(heap, objects, source);
+    const auto method = heap.lookupMethod(heap.classOf(scanner.receiver), scanner.firstByteOfSelector);
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0x20}, std::byte{0xE1}, std::byte{0x7C},
+    };
+    if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+        throw std::runtime_error("Expected a compact byteAt: send to the scanner argument");
+    }
     const auto input = heap.newString(objects.stringClass, "42");
     const auto caller = heap.newCompiledMethod(
         {}, std::array{scanner.receiver, input, scanner.firstByteOfSelector}, sendOneAndReturn);
@@ -229,22 +236,18 @@ void expectInputMethodByte(std::string_view source, const std::string& input,
 }
 
 void loadsSecondByteFromSmalltalkSource() {
-    constexpr auto pushArgument = static_cast<std::byte>(st80::Opcode::pushArgument);
-    constexpr auto popTop = static_cast<std::byte>(st80::Opcode::popTop);
     constexpr std::array bytecodes{
-        pushArgument, std::byte{0}, sendUnary, std::byte{0}, popTop,
-        pushArgument, std::byte{0}, sendUnary, std::byte{0}, returnTop,
+        pushFirstArgument, sendUnary, popTop,
+        pushFirstArgument, sendUnary, returnTop,
     };
     expectInputMethodByte(readSmalltalkSource(ST80_SECOND_BYTE_SOURCE_PATH), "42", 50, bytecodes);
 }
 
 void compilesThreeInputStatements() {
-    constexpr auto pushArgument = static_cast<std::byte>(st80::Opcode::pushArgument);
-    constexpr auto popTop = static_cast<std::byte>(st80::Opcode::popTop);
     constexpr std::array bytecodes{
-        pushArgument, std::byte{0}, sendUnary, std::byte{0}, popTop,
-        pushArgument, std::byte{0}, sendUnary, std::byte{0}, popTop,
-        pushArgument, std::byte{0}, sendUnary, std::byte{0}, returnTop,
+        pushFirstArgument, sendUnary, popTop,
+        pushFirstArgument, sendUnary, popTop,
+        pushFirstArgument, sendUnary, returnTop,
     };
     constexpr std::string_view source =
         "thirdByteFrom: stream\n    stream nextByte.\n    stream nextByte.\n    ^stream nextByte.";

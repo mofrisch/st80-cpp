@@ -3,21 +3,34 @@
 #include "interpreter.hpp"
 
 #include <array>
+#include <cstddef>
 #include <stdexcept>
 
 namespace st80::test {
 
-inline constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
-inline constexpr auto sendUnary = static_cast<std::byte>(Opcode::sendUnary);
-inline constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
-inline constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
+inline constexpr auto pushLiteral = std::byte{0x20};
+inline constexpr auto sendUnary = std::byte{0xD0};
+inline constexpr auto sendOne = std::byte{0xE0};
+inline constexpr auto returnTop = std::byte{0x7C};
 
-inline constexpr std::array returnLiteral{pushLiteral, std::byte{0}, returnTop};
+constexpr std::byte literalAt(std::size_t index) {
+    return static_cast<std::byte>(std::to_integer<std::size_t>(pushLiteral) + index);
+}
+
+constexpr std::byte sendUnaryAt(std::size_t index) {
+    return static_cast<std::byte>(std::to_integer<std::size_t>(sendUnary) + index);
+}
+
+constexpr std::byte sendOneAt(std::size_t index) {
+    return static_cast<std::byte>(std::to_integer<std::size_t>(sendOne) + index);
+}
+
+inline constexpr std::array returnLiteral{literalAt(0), returnTop};
 inline constexpr std::array sendUnaryAndReturn{
-    pushLiteral, std::byte{0}, sendUnary, std::byte{1}, returnTop,
+    literalAt(0), sendUnaryAt(1), returnTop,
 };
 inline constexpr std::array sendOneAndReturn{
-    pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, sendOne, std::byte{2}, returnTop,
+    literalAt(0), literalAt(1), sendOneAt(2), returnTop,
 };
 
 inline void expectResult(const Heap& heap, Oop method, Oop expected, const char* message) {

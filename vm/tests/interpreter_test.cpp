@@ -17,23 +17,26 @@ using st80::Heap;
 using st80::Oop;
 using st80::Opcode;
 using st80::test::expectResult;
-using st80::test::pushLiteral;
+using st80::test::literalAt;
 using st80::test::returnLiteral;
 using st80::test::returnTop;
-using st80::test::sendOne;
 using st80::test::sendOneAndReturn;
-using st80::test::sendUnary;
+using st80::test::sendOneAt;
 using st80::test::sendUnaryAndReturn;
+using st80::test::sendUnaryAt;
 
 constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
 constexpr auto pushReceiver = static_cast<std::byte>(Opcode::pushReceiver);
 constexpr auto pushField = static_cast<std::byte>(Opcode::pushField);
-constexpr auto jumpIfFalse = static_cast<std::byte>(Opcode::jumpIfFalse);
+constexpr auto extendedPush = static_cast<std::byte>(Opcode::extendedPush);
+constexpr auto extendedSend = static_cast<std::byte>(Opcode::extendedSend);
+constexpr auto doubleExtendedSend = static_cast<std::byte>(Opcode::doubleExtendedSend);
+constexpr auto longJumpIfFalse = static_cast<std::byte>(Opcode::longJumpIfFalse);
 constexpr auto popTop = static_cast<std::byte>(Opcode::popTop);
 
-constexpr std::array returnArgument{pushArgument, std::byte{0}, returnTop};
+constexpr std::array returnArgument{pushArgument, returnTop};
 constexpr std::array returnReceiver{pushReceiver, returnTop};
-constexpr std::array returnFirstField{pushField, std::byte{0}, returnTop};
+constexpr std::array returnFirstField{pushField, returnTop};
 
 // Match the exact error so a fixture cannot pass by failing at an earlier instruction.
 void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string_view message,
@@ -50,11 +53,25 @@ void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string
     throw std::runtime_error("Expected interpreter failure: " + std::string(message));
 }
 
+void returnsSmallIntegerFromBlueBookLiteralBytecode() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto literal = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const std::array code{std::byte{0x20}, std::byte{0x7C}};
+    const auto method = heap.newCompiledMethod({}, std::array{literal}, code);
+
+    const auto result = st80::executeMethod(heap, method);
+    if (result != literal || heap.classOf(result) != objects.smallIntegerClass ||
+        heap.smallIntegerValue(result) != 42) {
+        throw std::runtime_error("Expected Blue Book bytecode 20 7C to return literal 0 as SmallInteger 42");
+    }
+}
+
 void returnsTopLiteral() {
     Heap heap;
     const auto first = heap.newInstance({}, 0);
     const auto second = heap.newInstance({}, 0);
-    const std::array code{pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, returnTop};
+    const std::array code{literalAt(0), literalAt(1), returnTop};
     const auto method = heap.newCompiledMethod({}, std::array{first, second}, code);
 
     expectResult(heap, method, second, "Expected the last pushed literal");
@@ -64,7 +81,7 @@ void discardsOnlyTopValue() {
     Heap heap;
     const auto first = heap.newInstance({}, 0);
     const auto second = heap.newInstance({}, 0);
-    const std::array code{pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, popTop, returnTop};
+    const std::array code{literalAt(0), literalAt(1), popTop, returnTop};
     const auto method = heap.newCompiledMethod({}, std::array{first, second}, code);
 
     expectResult(heap, method, first, "PopTop must leave the preceding value on the stack");
@@ -76,11 +93,9 @@ void jumpsOnlyForFalse() {
     const auto trueResult = heap.newInstance({}, 0);
     const auto falseResult = heap.newInstance({}, 0);
 
-    // The offset skips the three bytes of the fall-through path.
+    // The low three bits encode one less than the two bytes of the fall-through path.
     const std::array code{
-        pushLiteral, std::byte{0}, jumpIfFalse, std::byte{3},
-        pushLiteral, std::byte{1}, returnTop,
-        pushLiteral, std::byte{2}, returnTop,
+        literalAt(0), std::byte{0x99}, literalAt(1), returnTop, literalAt(2), returnTop,
     };
     const auto trueMethod = heap.newCompiledMethod(
         {}, std::array{objects.trueObject, trueResult, falseResult}, code);
@@ -91,13 +106,32 @@ void jumpsOnlyForFalse() {
     expectResult(heap, falseMethod, falseResult, "A false condition must jump forward by the offset");
 }
 
+void jumpsWithLongConditionalOffset() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto fallThrough = heap.newInstance({}, 0);
+    const auto target = heap.newInstance({}, 0);
+    constexpr auto offset = 0x101;
+    constexpr auto nextInstruction = 3;
+    std::array<std::byte, nextInstruction + offset + 2> code{};
+    code[0] = literalAt(0);
+    code[1] = std::byte{0xAD};
+    code[2] = std::byte{0x01};
+    code[nextInstruction] = literalAt(1);
+    code[nextInstruction + 1] = returnTop;
+    code[nextInstruction + offset] = literalAt(2);
+    code[nextInstruction + offset + 1] = returnTop;
+    const auto method = heap.newCompiledMethod({}, std::array{objects.falseObject, fallThrough, target}, code);
+
+    expectResult(heap, method, target, "The long jump must use both high and low offset bits");
+}
+
 void consumesConditionalJumpOperand() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     const auto result = heap.newInstance({}, 0);
     const std::array code{
-        pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
-        jumpIfFalse, std::byte{0}, returnTop,
+        literalAt(0), literalAt(1), longJumpIfFalse, std::byte{0}, returnTop,
     };
 
     for (const auto condition : std::array{objects.trueObject, objects.falseObject}) {
@@ -109,12 +143,12 @@ void consumesConditionalJumpOperand() {
 void rejectsInvalidConditionalJumps() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    const std::array jumpToNext{pushLiteral, std::byte{0}, jumpIfFalse, std::byte{0}, returnTop};
-    const std::array jumpToEnd{pushLiteral, std::byte{0}, jumpIfFalse, std::byte{1}, returnTop};
-    const std::array jumpPastEnd{pushLiteral, std::byte{0}, jumpIfFalse, std::byte{2}, returnTop};
+    const std::array jumpToNext{literalAt(0), longJumpIfFalse, std::byte{0}, returnTop};
+    const std::array jumpToEnd{literalAt(0), std::byte{0x98}, returnTop};
+    const std::array jumpPastEnd{literalAt(0), std::byte{0x99}, returnTop};
 
-    expectFailure(heap, std::array{jumpIfFalse}, "JumpIfFalse requires a jump offset");
-    expectFailure(heap, std::array{jumpIfFalse, std::byte{0}, returnTop},
+    expectFailure(heap, std::array{longJumpIfFalse}, "JumpIfFalse requires a jump offset");
+    expectFailure(heap, std::array{longJumpIfFalse, std::byte{0}, returnTop},
                   "JumpIfFalse requires a condition on the stack");
     expectFailure(heap, jumpToEnd, "JumpIfFalse target out of range", std::array{objects.falseObject});
     expectFailure(heap, jumpPastEnd, "JumpIfFalse target out of range", std::array{objects.falseObject});
@@ -126,18 +160,16 @@ void rejectsInvalidEntryBytecode() {
     Heap heap;
     const std::array literals{heap.newInstance({}, 0), heap.newInstance({}, 0)};
 
-    expectFailure(heap, std::array{pushLiteral}, "PushLiteral requires a literal index");
-    expectFailure(heap, std::array{pushLiteral, std::byte{2}, returnTop}, "Literal index out of range",
-                  literals);
-    expectFailure(heap, std::array{pushArgument}, "PushArgument requires an argument index");
+    expectFailure(heap, std::array{extendedPush}, "Extended push requires a descriptor");
+    expectFailure(heap, std::array{extendedPush, std::byte{0xC0}}, "Unsupported extended push type");
+    expectFailure(heap, std::array{literalAt(2), returnTop}, "Literal index out of range", literals);
     expectFailure(heap, returnArgument, "Argument index out of range");
     expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
     expectFailure(heap, returnFirstField, "PushField requires a receiver");
     expectFailure(heap, std::array{popTop}, "PopTop requires a value on the stack");
     expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
     expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
-    expectFailure(heap, std::array{pushLiteral, std::byte{0}}, "Method ended without ReturnTop",
-                  literals);
+    expectFailure(heap, std::array{literalAt(0)}, "Method ended without ReturnTop", literals);
 }
 
 void dispatchesOnCurrentReceiverClass() {
@@ -168,13 +200,59 @@ void rejectsInvalidSends() {
     const auto selector = heap.newInstance({}, 0);
     const std::array literals{receiver, selector};
 
-    expectFailure(heap, std::array{sendUnary}, "SendUnary requires a selector index");
-    expectFailure(heap, std::array{sendUnary, std::byte{0}},
+    expectFailure(heap, std::array{sendUnaryAt(2)}, "Literal index out of range", literals);
+    expectFailure(heap, std::array{sendUnaryAt(0)},
                   "SendUnary requires a receiver on the stack", std::array{selector});
     expectFailure(heap, sendUnaryAndReturn, "Message not understood", literals);
-    expectFailure(heap, std::array{sendOne}, "SendOne requires a selector index");
-    expectFailure(heap, std::array{pushLiteral, std::byte{0}, sendOne, std::byte{1}},
+    expectFailure(heap, std::array{literalAt(0), sendOneAt(1)},
                   "SendOne requires a receiver and an argument on the stack", literals);
+}
+
+void rejectsMalformedExtendedSends() {
+    Heap heap;
+
+    expectFailure(heap, std::array{extendedSend}, "Send requires a descriptor");
+    expectFailure(heap, std::array{doubleExtendedSend}, "Send requires an argument count");
+    expectFailure(heap, std::array{doubleExtendedSend, std::byte{0}}, "Send requires a selector index");
+    expectFailure(heap, std::array{extendedSend, std::byte{0x40}}, "Unsupported send argument count");
+    expectFailure(heap, std::array{doubleExtendedSend, std::byte{2}, std::byte{0}},
+                  "Unsupported send argument count");
+}
+
+void sendsWithExtendedSelectorIndices() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto argument = heap.newInstance({}, 0);
+    const auto unarySelector = heap.newInstance({}, 0);
+    const auto oneArgumentSelector = heap.newInstance({}, 0);
+    const auto unaryMethod = heap.newCompiledMethod({}, {}, returnReceiver);
+    const auto oneArgumentMethod = heap.newCompiledMethod({}, {}, returnArgument);
+    heap.installMethod(klass, unarySelector, unaryMethod);
+    heap.installMethod(klass, oneArgumentSelector, oneArgumentMethod);
+
+    std::array<Oop, 256> literals{};
+    literals[0] = receiver;
+    literals[1] = argument;
+    literals[30] = oneArgumentSelector;
+    literals[31] = unarySelector;
+    literals[254] = unarySelector;
+    literals[255] = oneArgumentSelector;
+    constexpr std::array packedUnary{literalAt(0), extendedSend, std::byte{0x1F}, returnTop};
+    constexpr std::array packedOne{literalAt(0), literalAt(1), extendedSend, std::byte{0x3E}, returnTop};
+    constexpr std::array doubleUnary{literalAt(0), doubleExtendedSend, std::byte{0}, std::byte{254}, returnTop};
+    constexpr std::array doubleOne{
+        literalAt(0), literalAt(1), doubleExtendedSend, std::byte{1}, std::byte{255}, returnTop,
+    };
+
+    const auto packedUnaryCaller = heap.newCompiledMethod({}, literals, packedUnary);
+    const auto packedOneCaller = heap.newCompiledMethod({}, literals, packedOne);
+    const auto doubleUnaryCaller = heap.newCompiledMethod({}, literals, doubleUnary);
+    const auto doubleOneCaller = heap.newCompiledMethod({}, literals, doubleOne);
+    expectResult(heap, packedUnaryCaller, receiver, "Packed send must read its unary selector from slot 31");
+    expectResult(heap, packedOneCaller, argument, "Packed send must read one argument and selector slot 30");
+    expectResult(heap, doubleUnaryCaller, receiver, "Double extended unary send must read selector slot 254");
+    expectResult(heap, doubleOneCaller, argument, "Double extended send must read one argument and slot 255");
 }
 
 void yourselfReturnsEachReceiver() {
@@ -196,7 +274,7 @@ void passesTerminalInputToNestedSend() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     const auto selector = heap.newInstance({}, 0);
-    const std::array code{pushReceiver, sendUnary, std::byte{0}, returnTop};
+    const std::array code{pushReceiver, sendUnaryAt(0), returnTop};
     const auto method = heap.newCompiledMethod({}, std::array{objects.nextByteSelector}, code);
     heap.installMethod(heap.classOf(objects.standardInput), selector, method);
     const auto caller = heap.newCompiledMethod(
@@ -239,14 +317,50 @@ void rejectsInvalidFieldAccess() {
     const auto selector = heap.newInstance({}, 0);
     const std::array literals{receiver, selector};
 
-    const auto missingIndex = heap.newCompiledMethod({}, {}, std::array{pushField});
-    heap.installMethod(klass, selector, missingIndex);
-    expectFailure(heap, sendUnaryAndReturn, "PushField requires a field index", literals);
-
-    const std::array outOfRangeCode{pushField, std::byte{1}, returnTop};
+    const std::array outOfRangeCode{std::byte{0x01}, returnTop};
     const auto outOfRange = heap.newCompiledMethod({}, {}, outOfRangeCode);
     heap.installMethod(klass, selector, outOfRange);
     expectFailure(heap, sendUnaryAndReturn, "Field index out of range", literals);
+}
+
+void pushesExtendedLiteral() {
+    Heap heap;
+    const auto value = heap.newInstance({}, 0);
+    std::array<Oop, 64> literals{};
+    literals[63] = value;
+    constexpr std::array code{extendedPush, std::byte{0xBF}, returnTop};
+    const auto method = heap.newCompiledMethod({}, literals, code);
+
+    expectResult(heap, method, value, "Extended literal push must read slot 63");
+}
+
+void pushesExtendedReceiverField() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 64);
+    const auto value = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    heap.fields(receiver)[63] = value;
+    constexpr std::array code{extendedPush, std::byte{0x3F}, returnTop};
+    const auto method = heap.newCompiledMethod({}, {}, code);
+    heap.installMethod(klass, selector, method);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+
+    expectResult(heap, caller, value, "Extended field push must read field 63 of the receiver");
+}
+
+void pushesExtendedArgument() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto argument = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    constexpr std::array code{extendedPush, std::byte{0x40}, returnTop};
+    const auto method = heap.newCompiledMethod({}, {}, code);
+    heap.installMethod(klass, selector, method);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, argument, selector}, sendOneAndReturn);
+
+    expectResult(heap, caller, argument, "Extended argument push must read the first argument");
 }
 
 void passesArgumentToBytecode() {
@@ -275,8 +389,7 @@ void replacesSendOperandsWithResult() {
     heap.installMethod(klass, selector, method);
 
     // The second send would have enough operands if the first send left either operand behind.
-    const std::array code{pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, sendOne, std::byte{2},
-                          sendOne, std::byte{2}, returnTop};
+    const std::array code{literalAt(0), literalAt(1), sendOneAt(2), sendOneAt(2), returnTop};
     expectFailure(heap, code, "SendOne requires a receiver and an argument on the stack",
                   std::array{receiver, argument, selector});
 }
@@ -316,18 +429,25 @@ void preservesArgumentForPrimitiveFallback() {
 int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
+        TestCase{"returnsSmallIntegerFromBlueBookLiteralBytecode", returnsSmallIntegerFromBlueBookLiteralBytecode},
         TestCase{"returnsTopLiteral", returnsTopLiteral},
         TestCase{"discardsOnlyTopValue", discardsOnlyTopValue},
         TestCase{"jumpsOnlyForFalse", jumpsOnlyForFalse},
+        TestCase{"jumpsWithLongConditionalOffset", jumpsWithLongConditionalOffset},
         TestCase{"consumesConditionalJumpOperand", consumesConditionalJumpOperand},
         TestCase{"rejectsInvalidConditionalJumps", rejectsInvalidConditionalJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
+        TestCase{"rejectsMalformedExtendedSends", rejectsMalformedExtendedSends},
+        TestCase{"sendsWithExtendedSelectorIndices", sendsWithExtendedSelectorIndices},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
         TestCase{"passesTerminalInputToNestedSend", passesTerminalInputToNestedSend},
         TestCase{"valueReturnsEachReceiversFirstField", valueReturnsEachReceiversFirstField},
         TestCase{"rejectsInvalidFieldAccess", rejectsInvalidFieldAccess},
+        TestCase{"pushesExtendedLiteral", pushesExtendedLiteral},
+        TestCase{"pushesExtendedReceiverField", pushesExtendedReceiverField},
+        TestCase{"pushesExtendedArgument", pushesExtendedArgument},
         TestCase{"passesArgumentToBytecode", passesArgumentToBytecode},
         TestCase{"replacesSendOperandsWithResult", replacesSendOperandsWithResult},
         TestCase{"fallsBackForUnknownPrimitive", fallsBackForUnknownPrimitive},

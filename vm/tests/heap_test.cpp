@@ -144,12 +144,12 @@ void storesCompiledMethodPayload() {
     const auto klass = heap.newInstance({}, 0);
     const auto instance = heap.newInstance(klass, 0);
     std::array literals{instance, klass};
-    std::array code{std::byte{0x01}, std::byte{0x00}, std::byte{0xff}};
+    std::array code{std::byte{0x20}, std::byte{0x21}, std::byte{0x7C}};
     const auto method = heap.newCompiledMethod(klass, literals, code);
 
     // Change the source buffers to catch a method that borrows either payload.
     literals[0] = {};
-    code[0] = std::byte{0x02};
+    code[0] = std::byte{0x70};
 
     const auto methodLiterals = heap.literals(method);
     const auto methodCode = heap.bytecodes(method);
@@ -157,7 +157,7 @@ void storesCompiledMethodPayload() {
     require(methodLiterals.size() == 2 && methodLiterals[0] == instance &&
             methodLiterals[1] == klass, "Method must own its literals");
     require(std::ranges::equal(methodCode,
-            std::array{std::byte{0x01}, std::byte{0x00}, std::byte{0xff}}),
+            std::array{std::byte{0x20}, std::byte{0x21}, std::byte{0x7C}}),
             "Method must own all its bytecodes");
     const auto literalBytes = std::as_bytes(methodLiterals);
     require(methodCode.data() == literalBytes.data() + literalBytes.size(),
@@ -167,7 +167,7 @@ void storesCompiledMethodPayload() {
 void allowsEmptyMethodPayload() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
-    const std::array code{std::byte{0x02}, std::byte{0x00}, std::byte{0xff}};
+    const std::array code{std::byte{0x70}, std::byte{0x7C}};
     const auto noLiterals = heap.newCompiledMethod(klass, {}, code);
     require(heap.literals(noLiterals).empty() &&
             std::ranges::equal(heap.bytecodes(noLiterals), code),
@@ -183,7 +183,7 @@ void keepsPayloadViewsValidAsHeapGrows() {
     const auto instance = heap.newInstance(klass, 2);
     const auto fields = heap.fields(instance);
     fields[0] = instance;
-    const std::array code{std::byte{0x01}, std::byte{0x00}, std::byte{0x02}};
+    const std::array code{std::byte{0x20}, std::byte{0x7C}};
     const auto method = heap.newCompiledMethod(klass, std::array{instance, klass}, code);
     const auto methodCode = heap.bytecodes(method);
 
