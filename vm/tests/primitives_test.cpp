@@ -155,6 +155,25 @@ void acceptsSmallIntegerAdditionAtBothBounds() {
     }
 }
 
+void declinesSmallIntegerEqualityForInvalidOperands() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, 10);
+    const auto ordinaryObject = heap.newInstance(objects.smallIntegerClass, 0);
+    constexpr auto equal = st80::Primitive::smallIntegerEqual;
+
+    if (st80::tryPrimitive(heap, nullptr, equal, integer, {}) ||
+        st80::tryPrimitive(heap, nullptr, equal, integer, std::array{integer, integer})) {
+        throw std::runtime_error("SmallInteger equality must decline an incorrect argument count");
+    }
+    if (st80::tryPrimitive(heap, nullptr, equal, ordinaryObject, std::array{integer})) {
+        throw std::runtime_error("SmallInteger equality must decline a non-integer receiver");
+    }
+    if (st80::tryPrimitive(heap, nullptr, equal, integer, std::array{ordinaryObject})) {
+        throw std::runtime_error("SmallInteger equality must decline a non-integer argument");
+    }
+}
+
 st80::Oop makeNextByteCaller(Heap& heap, const st80::BootstrapObjects& objects) {
     return heap.newCompiledMethod(
         {}, std::array{objects.standardInput, objects.nextByteSelector}, sendUnaryAndReturn);
@@ -213,6 +232,32 @@ void detectsEndOfInputByNilIdentity() {
     }
     if (st80::executeMethod(heap, caller, terminalInput) != objects.trueObject) {
         throw std::runtime_error("nextByte == nil must return the canonical true at end of input");
+    }
+}
+
+void detectsLineFeedBySmallIntegerEquality() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto equalityMethod = heap.lookupMethod(objects.smallIntegerClass, objects.equalitySelector);
+    if (!equalityMethod || heap.primitiveNumber(*equalityMethod) != 7) {
+        throw std::runtime_error("SmallInteger equality must use Blue Book primitive 7");
+    }
+
+    // Send nextByte to standardInput, then send = with 10 as its argument.
+    constexpr std::array code{
+        std::byte{0x20}, std::byte{0xD1}, std::byte{0x22}, std::byte{0xE3}, std::byte{0x7C},
+    };
+    const auto lineFeed = heap.newSmallInteger(objects.smallIntegerClass, 10);
+    const auto caller = heap.newCompiledMethod({},
+        std::array{objects.standardInput, objects.nextByteSelector, lineFeed, objects.equalitySelector}, code);
+    std::istringstream input{"x\n"};
+    const st80::TerminalInput terminalInput{input, objects.smallIntegerClass, objects.nilObject};
+
+    if (st80::executeMethod(heap, caller, terminalInput) != objects.falseObject) {
+        throw std::runtime_error("nextByte = 10 must return the canonical false for x");
+    }
+    if (st80::executeMethod(heap, caller, terminalInput) != objects.trueObject) {
+        throw std::runtime_error("nextByte = 10 must return the canonical true for a line feed");
     }
 }
 
@@ -348,8 +393,11 @@ int main(int argc, char* argv[]) {
                  declinesSmallIntegerAdditionForInvalidOperands},
         TestCase{"rejectsSmallIntegerAdditionOnReadOnlyHeap", rejectsSmallIntegerAdditionOnReadOnlyHeap},
         TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
+        TestCase{"declinesSmallIntegerEqualityForInvalidOperands",
+                 declinesSmallIntegerEqualityForInvalidOperands},
         TestCase{"readsBytesAndReturnsNilAtEndOfInput", readsBytesAndReturnsNilAtEndOfInput},
         TestCase{"detectsEndOfInputByNilIdentity", detectsEndOfInputByNilIdentity},
+        TestCase{"detectsLineFeedBySmallIntegerEquality", detectsLineFeedBySmallIntegerEquality},
         TestCase{"rejectsNextByteOnFailedInput", rejectsNextByteOnFailedInput},
         TestCase{"rejectsInvalidNextByteInvocation", rejectsInvalidNextByteInvocation},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},

@@ -24,6 +24,11 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::smallIntegerAdd));
     heap.installMethod(smallIntegerClass, additionSelector, additionMethod);
 
+    const auto equalitySelector = heap.newInstance({}, 0);
+    const auto equalityMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::smallIntegerEqual));
+    heap.installMethod(smallIntegerClass, equalitySelector, equalityMethod);
+
     const auto undefinedObjectClass = heap.newInstance({}, 0);
     const auto nilObject = heap.newInstance(undefinedObjectClass, 0);
     if (!heap.booleanObjects_) {
@@ -68,6 +73,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .stringClass = stringClass,
         .byteAtSelector = byteAtSelector,
         .identitySelector = identitySelector,
+        .equalitySelector = equalitySelector,
     };
 }
 

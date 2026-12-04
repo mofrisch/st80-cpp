@@ -41,6 +41,16 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
         return allocationHeap->newSmallInteger(heap.classOf(receiver), left + right);
     }
+    case Primitive::smallIntegerEqual: {
+        if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+
+        const auto left = heap.smallIntegerValue(receiver);
+        const auto right = heap.smallIntegerValue(arguments.front());
+        return heap.booleanObject(left == right);
+    }
     case Primitive::nextByte: {
         if (!arguments.empty()) {
             return std::nullopt;
