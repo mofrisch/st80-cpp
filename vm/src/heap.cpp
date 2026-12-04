@@ -32,6 +32,18 @@ std::int64_t Heap::smallIntegerValue(Oop object) const {
     return value;
 }
 
+Oop Heap::newString(Oop klass, std::string_view text) {
+    auto storage = allocate({klass, Format::string, 0, 0, text.size()});
+    std::ranges::copy(std::as_bytes(std::span{text}), bytePayload(storage.get()).begin());
+    objects_.push_back(std::move(storage));
+    return Oop(objects_.size());
+}
+
+std::string_view Heap::stringValue(Oop object) const {
+    const auto payload = bytePayload(block(object, Format::string));
+    return {reinterpret_cast<const char*>(payload.data()), payload.size()};
+}
+
 Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
     std::span<const std::byte> bytecodes, unsigned int primitiveNumber) {
     auto storage = allocate(

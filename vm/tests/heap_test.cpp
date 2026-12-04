@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <stdexcept>
+#include <string_view>
 
 using st80::Heap;
 using st80::Oop;
@@ -16,6 +18,16 @@ void require(bool condition, const char* message) {
     }
 }
 
+template <typename Exception, typename Operation>
+void requireThrows(Operation operation, const char* message) {
+    try {
+        operation();
+    } catch (const Exception&) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
 void setsBootstrapClass() {
     Heap heap;
 
@@ -23,6 +35,16 @@ void setsBootstrapClass() {
     const auto klass = heap.newInstance({}, 0);
     heap.setClass(klass, klass);
     require(heap.classOf(klass) == klass, "Bootstrap class reference was lost");
+}
+
+void clearsClassReference() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto instance = heap.newInstance(klass, 0);
+
+    heap.setClass(instance, {});
+
+    require(heap.classOf(instance) == Oop{}, "Setting an empty class handle must clear the class");
 }
 
 void initializesInstanceFields() {
@@ -36,6 +58,27 @@ void initializesInstanceFields() {
     require(heap.fields(instance)[0] == instance, "Writes through the field view must persist");
 }
 
+void rejectsOversizedInstances() {
+    Heap heap;
+
+    requireThrows<std::length_error>([&] {
+        static_cast<void>(heap.newInstance({}, std::numeric_limits<std::size_t>::max()));
+    }, "The heap must reject a field count that overflows the object size");
+}
+
+void rejectsInvalidObjectHandles() {
+    Heap heap;
+    Heap otherHeap;
+    const auto objectInOtherHeap = otherHeap.newInstance({}, 0);
+
+    requireThrows<std::out_of_range>([&] {
+        static_cast<void>(heap.classOf(Oop{}));
+    }, "An empty handle must be rejected when reading a class");
+    requireThrows<std::out_of_range>([&] {
+        static_cast<void>(heap.classOf(objectInOtherHeap));
+    }, "A handle beyond the heap's object table must be rejected");
+}
+
 void storesSmallIntegerWithClass() {
     Heap heap;
     const auto smallIntegerClass = heap.newInstance({}, 0);
@@ -43,6 +86,57 @@ void storesSmallIntegerWithClass() {
 
     require(heap.smallIntegerValue(integer) == 42, "SmallInteger must store the value 42");
     require(heap.classOf(integer) == smallIntegerClass, "SmallInteger class reference was lost");
+}
+
+void recognizesSmallIntegerFormat() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto integer = heap.newSmallInteger(klass, 0);
+    const auto instance = heap.newInstance(klass, 0);
+
+    require(heap.isSmallInteger(integer), "A SmallInteger object must be recognized");
+    require(!heap.isSmallInteger(instance), "The class handle alone must not identify a SmallInteger");
+    require(!heap.isSmallInteger(Oop{}), "An empty handle must not identify a SmallInteger");
+}
+
+void copiesStringPayloadAndKeepsClass() {
+    Heap heap;
+    const auto stringClass = heap.newInstance({}, 0);
+    std::array input{'1', ' ', '+', ' ', '2'};
+    const auto object = heap.newString(stringClass, std::string_view{input.data(), input.size()});
+
+    input.fill('x');
+
+    require(heap.stringValue(object) == "1 + 2", "String must own its text bytes");
+    require(heap.classOf(object) == stringClass, "String class reference was lost");
+}
+
+void storesLengthDelimitedStrings() {
+    Heap heap;
+    const auto stringClass = heap.newInstance({}, 0);
+    const auto empty = heap.newString(stringClass, {});
+    constexpr std::string_view input{"a\0b", 3};
+    const auto string = heap.newString(stringClass, input);
+
+    require(heap.stringValue(empty).empty(), "An empty string must have an empty payload");
+    require(heap.stringValue(string) == input, "A string must preserve bytes after an embedded NUL");
+}
+
+void rejectsMismatchedObjectFormats() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto instance = heap.newInstance(klass, 0);
+    const auto string = heap.newString(klass, "text");
+
+    requireThrows<std::invalid_argument>([&] {
+        static_cast<void>(heap.stringValue(instance));
+    }, "String access must reject ordinary instances");
+    requireThrows<std::invalid_argument>([&] {
+        static_cast<void>(heap.smallIntegerValue(string));
+    }, "SmallInteger access must reject string objects");
+    requireThrows<std::invalid_argument>([&] {
+        static_cast<void>(heap.fields(string));
+    }, "Instance field access must reject string objects");
 }
 
 void storesCompiledMethodPayload() {
@@ -108,8 +202,15 @@ int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"setsBootstrapClass", setsBootstrapClass},
+        TestCase{"clearsClassReference", clearsClassReference},
         TestCase{"initializesInstanceFields", initializesInstanceFields},
+        TestCase{"rejectsOversizedInstances", rejectsOversizedInstances},
+        TestCase{"rejectsInvalidObjectHandles", rejectsInvalidObjectHandles},
         TestCase{"storesSmallIntegerWithClass", storesSmallIntegerWithClass},
+        TestCase{"recognizesSmallIntegerFormat", recognizesSmallIntegerFormat},
+        TestCase{"copiesStringPayloadAndKeepsClass", copiesStringPayloadAndKeepsClass},
+        TestCase{"storesLengthDelimitedStrings", storesLengthDelimitedStrings},
+        TestCase{"rejectsMismatchedObjectFormats", rejectsMismatchedObjectFormats},
         TestCase{"storesCompiledMethodPayload", storesCompiledMethodPayload},
         TestCase{"allowsEmptyMethodPayload", allowsEmptyMethodPayload},
         TestCase{"keepsPayloadViewsValidAsHeapGrows", keepsPayloadViewsValidAsHeapGrows},

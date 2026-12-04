@@ -21,68 +21,36 @@ target_link_libraries(st80 PRIVATE st80_vm)
 # CTest provides BUILD_TESTING so the test executables can be omitted from a build.
 include(CTest)
 if(BUILD_TESTING)
-    function(add_vm_test_suite suite)
+    set(vm_test_registrations
+        "include([==[${CMAKE_CURRENT_SOURCE_DIR}/cmake/DiscoverVmTests.cmake]==])\n")
+    foreach(suite IN ITEMS heap interpreter bootstrap bootstrap_compiler primitives)
         set(target st80_${suite}_test)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}_test.cpp")
         add_executable(${target} "${source}")
         target_link_libraries(${target} PRIVATE st80_vm)
-
-        # CMake Tools uses DEF_SOURCE_LINE to put the Run action next to each case.
+        # Keep test sources visible to CMake Tools' configure-on-save hook.
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
-        file(READ "${source}" source_text)
-        string(PREPEND source_text "\n")
-        foreach(test_case IN LISTS ARGN)
-            set(test_name ${suite}.${test_case})
-            add_test(NAME ${test_name} COMMAND ${target} ${test_case})
+        string(APPEND vm_test_registrations
+            "discover_vm_tests(${suite} [==[${source}]==] [==[$<TARGET_FILE:${target}>]==])\n")
+    endforeach()
 
-            string(REGEX MATCH "\n[ \t]*void[ \t]+${test_case}[ \t]*\\(" declaration "${source_text}")
-            if(declaration)
-                string(FIND "${source_text}" "${declaration}" declaration_offset)
-                string(SUBSTRING "${source_text}" 0 ${declaration_offset} preceding_source)
-                string(REGEX MATCHALL "\n" preceding_lines "${preceding_source}")
-                list(LENGTH preceding_lines preceding_line_count)
-                math(EXPR line_number "${preceding_line_count} + 1")
-                set_tests_properties(${test_name} PROPERTIES DEF_SOURCE_LINE "${source}:${line_number}")
-            endif()
-        endforeach()
-    endfunction()
-
-    add_vm_test_suite(heap
-        setsBootstrapClass
-        initializesInstanceFields
-        storesSmallIntegerWithClass
-        storesCompiledMethodPayload
-        allowsEmptyMethodPayload
-        keepsPayloadViewsValidAsHeapGrows
-    )
-
-    add_vm_test_suite(interpreter
-        returnsTopLiteral
-        rejectsInvalidEntryBytecode
-        dispatchesOnCurrentReceiverClass
-        rejectsInvalidSends
-        yourselfReturnsEachReceiver
-        valueReturnsEachReceiversFirstField
-        rejectsInvalidFieldAccess
-        passesArgumentToBytecode
-        replacesSendOperandsWithResult
-        fallsBackForUnknownPrimitive
-        preservesArgumentForPrimitiveFallback
-    )
-
-    add_vm_test_suite(bootstrap
-        bootstrapsSmallIntegerYourself
-    )
-
-    add_vm_test_suite(bootstrap_compiler
-        compilesSmallIntegerYourself
-        compilesBootstrapIntegerLiteral
-        compilesSmallIntegerAddition
-        rejectsInvalidBootstrapExpressions
-    )
-
-    add_vm_test_suite(primitives
-        returnsClassFromPrimitive
-        rejectsSmallIntegerAdditionOverflow
-    )
+    # CTest needs a fixed include path. Multi-config builds have separate test executables.
+    set(vm_test_include "${CMAKE_CURRENT_BINARY_DIR}/vm-tests.cmake")
+    get_property(vm_test_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(vm_test_multi_config)
+        list(GET CMAKE_CONFIGURATION_TYPES 0 vm_test_default_config)
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vm-tests-$<CONFIG>.cmake"
+            CONTENT "${vm_test_registrations}")
+        file(CONFIGURE OUTPUT "${vm_test_include}" CONTENT [=[
+if(CTEST_CONFIGURATION_TYPE)
+    set(vm_test_config "${CTEST_CONFIGURATION_TYPE}")
+else()
+    set(vm_test_config "@vm_test_default_config@")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/vm-tests-${vm_test_config}.cmake")
+]=] @ONLY)
+    else()
+        file(GENERATE OUTPUT "${vm_test_include}" CONTENT "${vm_test_registrations}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${vm_test_include}")
 endif()

@@ -77,9 +77,11 @@ void rejectsInvalidBootstrapExpressions() {
     const auto objects = st80::bootstrap(heap);
     constexpr std::array invalidExpressions{
         std::pair{"yourself", "Expected a decimal SmallInteger literal"},
+        std::pair{"42x", "Expected a decimal SmallInteger literal"},
         std::pair{"9223372036854775808", "SmallInteger literal out of range"},
         std::pair{"42 yourself yourself", "Expected yourself or + after the SmallInteger literal"},
         std::pair{"1 +", "Expected a decimal SmallInteger literal"},
+        std::pair{"1 + 2.5", "Expected a decimal SmallInteger literal"},
     };
 
     for (const auto& [source, expectedError] : invalidExpressions) {

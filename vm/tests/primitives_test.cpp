@@ -6,6 +6,8 @@
 #include "test_runner.hpp"
 
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -56,6 +58,63 @@ void rejectsSmallIntegerAdditionOverflow() {
     }
 }
 
+void declinesSmallIntegerAdditionForInvalidOperands() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto integer = heap.newSmallInteger(klass, 1);
+    // Sharing the class isolates the heap format check from method dispatch.
+    const auto ordinaryObject = heap.newInstance(klass, 0);
+    constexpr auto addition = st80::Primitive::smallIntegerAdd;
+
+    if (st80::tryPrimitive(heap, &heap, addition, integer, {}) ||
+        st80::tryPrimitive(heap, &heap, addition, integer, std::array{integer, integer})) {
+        throw std::runtime_error("SmallInteger addition must decline an incorrect argument count");
+    }
+    if (st80::tryPrimitive(heap, &heap, addition, ordinaryObject, std::array{integer})) {
+        throw std::runtime_error("SmallInteger addition must decline a non-integer receiver");
+    }
+    if (st80::tryPrimitive(heap, &heap, addition, integer, std::array{ordinaryObject})) {
+        throw std::runtime_error("SmallInteger addition must decline a non-integer argument");
+    }
+}
+
+void rejectsSmallIntegerAdditionOnReadOnlyHeap() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto method = st80::compileBootstrapExpression(heap, objects, "1 + 2");
+
+    try {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), method));
+    } catch (const std::runtime_error& error) {
+        if (std::string_view{error.what()} == "SmallInteger addition requires a mutable heap") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected SmallInteger addition to require a mutable heap");
+}
+
+void acceptsSmallIntegerAdditionAtBothBounds() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    constexpr std::array bounds{
+        std::numeric_limits<std::int64_t>::min(),
+        std::numeric_limits<std::int64_t>::max(),
+    };
+
+    for (const auto bound : bounds) {
+        const auto step = bound < 0 ? -1 : 1;
+        const auto receiver = heap.newSmallInteger(klass, bound - step);
+        const auto argument = heap.newSmallInteger(klass, step);
+        const auto result = st80::tryPrimitive(
+            heap, &heap, st80::Primitive::smallIntegerAdd, receiver, std::array{argument});
+        if (!result || heap.classOf(*result) != klass || heap.smallIntegerValue(*result) != bound) {
+            throw std::runtime_error("SmallInteger addition must accept the boundary result " +
+                                     std::to_string(bound));
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -63,6 +122,10 @@ int main(int argc, char* argv[]) {
     constexpr std::array cases{
         TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
         TestCase{"rejectsSmallIntegerAdditionOverflow", rejectsSmallIntegerAdditionOverflow},
+        TestCase{"declinesSmallIntegerAdditionForInvalidOperands",
+                 declinesSmallIntegerAdditionForInvalidOperands},
+        TestCase{"rejectsSmallIntegerAdditionOnReadOnlyHeap", rejectsSmallIntegerAdditionOnReadOnlyHeap},
+        TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
     };
     return st80::test::runTests(argc, argv, cases);
 }
