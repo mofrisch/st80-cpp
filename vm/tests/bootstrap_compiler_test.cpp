@@ -356,7 +356,7 @@ void loadsPrintDigitOnFromSmalltalkSource() {
         std::byte{0x70}, std::byte{0x22}, std::byte{0xE1}, std::byte{0x69}, // Compute and store the digit byte.
         std::byte{0x10}, std::byte{0x11}, std::byte{0xE3}, std::byte{0x7C}, // Send nextPutByte: to the argument.
     };
-    if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+    if (selector != objects.printDigitOnSelector || !method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
         throw std::runtime_error("Expected the Blue Book bytecodes for printDigitOn: on SmallInteger");
     }
 
@@ -379,6 +379,56 @@ void loadsPrintDigitOnFromSmalltalkSource() {
             throw std::runtime_error("printDigitOn: must write the decimal digit for " + std::string{source});
         }
     }
+}
+
+void loadsPrintStringFromSmalltalkSource() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
+                                               readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
+    const auto selector = st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
+                                                   readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH));
+    const auto method = heap.lookupMethod(objects.smallIntegerClass, selector);
+    constexpr std::array bytecodes{
+        std::byte{0x21}, std::byte{0xD2}, std::byte{0x68}, // Allocate and store the buffer in temporary zero.
+        std::byte{0x70}, std::byte{0x10}, std::byte{0xE3}, std::byte{0x87}, // Send self printDigitOn: buffer.
+        std::byte{0x10}, std::byte{0xD4}, std::byte{0x7C}, // Return buffer contents.
+    };
+    if (!method || heap.temporaryCount(*method) != 1 || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+        throw std::runtime_error("Expected the Blue Book bytecodes for unary SmallInteger printString");
+    }
+
+    const auto expression = st80::compileBootstrapExpression(heap, objects, "1 + 2");
+    const auto number = st80::executeMethod(heap, expression);
+    const auto caller = heap.newCompiledMethod({}, std::array{number, selector}, sendUnaryAndReturn);
+    const auto first = st80::executeMethod(heap, caller);
+    const auto second = st80::executeMethod(heap, caller);
+    for (const auto result : {first, second}) {
+        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != "3") {
+            throw std::runtime_error("Each printString send must return a Smalltalk String containing 3");
+        }
+    }
+    if (first == second) {
+        throw std::runtime_error("Each printString send must produce its own String");
+    }
+}
+
+void distinguishesUnaryAndKeywordPrintDigitSelectors() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto selector = st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass, "printDigitOn ^0");
+    if (selector == objects.printDigitOnSelector) {
+        throw std::runtime_error("A unary printDigitOn selector must differ from printDigitOn:");
+    }
+}
+
+void resolvesLocalsBeforeBootstrapClassNames() {
+    constexpr std::string_view source =
+        "readByteFrom: input | ByteWriteBuffer | ByteWriteBuffer := input nextByte. ^ByteWriteBuffer";
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, std::byte{0x11}, std::byte{0x7C},
+    };
+    expectInputMethodByte(source, "xy", 120, bytecodes, 'y');
 }
 
 constexpr std::string_view loopMethodStart = "skipXsFrom: input | byte | byte := input nextByte. ";
@@ -495,7 +545,7 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
 
 void rejectsMalformedIfTrueNilGuard() {
     constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = operand) before ifTrue: [^expression]";
-    constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
+    constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     constexpr std::array cases{
         std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte + 10) ifTrue: [ ^byte ]. ^byte", invalidGuard},
@@ -517,7 +567,7 @@ void rejectsMalformedIfTrueNilGuard() {
 void rejectsMalformedWhileTrueSource() {
     constexpr auto invalidLoop = "Expected [temporary = operand] or [true] before whileTrue: [statements]";
     constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
-    constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
+    constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     constexpr std::array cases{
         std::pair{"[ = 120 ] whileTrue: []. ^byte", invalidLoop},
         std::pair{"[ byte + 120 ] whileTrue: []. ^byte", invalidLoop},
@@ -596,7 +646,7 @@ void compilesExtendedTemporaryAccess() {
 void rejectsInvalidBootstrapMethodSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    constexpr std::string_view expectedError = "Expected a one-argument input method with an explicit return";
+    constexpr std::string_view expectedError = "Expected a unary or one-argument bootstrap method with a return";
     constexpr std::array invalidMethods{
         "2byteFrom: input\n    ^input nextByte",
         "secondByteFrom input\n    ^input nextByte",
@@ -612,6 +662,8 @@ void rejectsInvalidBootstrapMethodSource() {
         "writeString: text\n    ^text byteAt: missingIndex",
         "printDigitOn: stream\n    ^stream nextPutByte",
         "printDigitOn: stream\n    ^stream nextPutByte: missingByte",
+        "printString\n    ^ByteWriteBuffer contents",
+        "printString\n    ^self printDigitOn",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
@@ -676,6 +728,9 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsReadLineFromSmalltalkSource", loadsReadLineFromSmalltalkSource},
         TestCase{"loadsWriteStringFromSmalltalkSource", loadsWriteStringFromSmalltalkSource},
         TestCase{"loadsPrintDigitOnFromSmalltalkSource", loadsPrintDigitOnFromSmalltalkSource},
+        TestCase{"loadsPrintStringFromSmalltalkSource", loadsPrintStringFromSmalltalkSource},
+        TestCase{"distinguishesUnaryAndKeywordPrintDigitSelectors", distinguishesUnaryAndKeywordPrintDigitSelectors},
+        TestCase{"resolvesLocalsBeforeBootstrapClassNames", resolvesLocalsBeforeBootstrapClassNames},
         TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},
         TestCase{"compilesIfTrueNilGuardInsideWhileTrue", compilesIfTrueNilGuardInsideWhileTrue},
         TestCase{"compilesIfTrueNilGuardWithExtendedSends", compilesIfTrueNilGuardWithExtendedSends},

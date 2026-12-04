@@ -152,16 +152,18 @@ Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
     return heap.newCompiledMethod({}, std::array{condition, result, objects.nilObject}, bytecodes);
 }
 
-Oop installBootstrapMethod(Heap& heap, Oop klass, Oop method) {
-    const auto selector = heap.newInstance({}, 0);
+Oop installOnClass(Heap& heap, Oop klass, Oop method, Oop selector) {
+    if (selector == Oop{}) {
+        selector = heap.newInstance({}, 0);
+    }
     heap.installMethod(klass, selector, method);
     return selector;
 }
 
-BootstrapMethod installBootstrapMethod(Heap& heap, Oop method) {
+BootstrapMethod installBootstrapMethod(Heap& heap, Oop method, Oop selector = {}) {
     const auto klass = heap.newInstance({}, 0);
     const auto receiver = heap.newInstance(klass, 0);
-    return {receiver, installBootstrapMethod(heap, klass, method)};
+    return {receiver, installOnClass(heap, klass, method, selector)};
 }
 
 } // namespace
@@ -194,21 +196,33 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
 
 namespace {
 
-Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
-    constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
-    if (readIdentifier(source).empty() || !source.starts_with(':')) {
+struct CompiledBootstrapMethod {
+    Oop method;
+    Oop selector;
+};
+
+CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
+    constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
+    const auto selectorName = readIdentifier(source);
+    if (selectorName.empty()) {
         throw std::runtime_error(invalidMethod);
     }
-    source.remove_prefix(1);
-    const auto argument = readMethodArgument(source);
-    if (argument.empty()) {
+    std::string_view argument;
+    if (source.starts_with(':')) {
+        source.remove_prefix(1);
+        argument = readMethodArgument(source);
+        if (argument.empty()) {
+            throw std::runtime_error(invalidMethod);
+        }
+    } else if (trim(source).starts_with(':')) {
         throw std::runtime_error(invalidMethod);
     }
+    const auto argumentCount = argument.empty() ? 0u : 1u;
 
     std::vector<std::string_view> localNames;
     if (consumePrefix(source, "|")) {
         // The Blue Book method header can describe up to 31 slots, including the argument.
-        constexpr unsigned maximumLocals = 30;
+        const auto maximumLocals = 31 - argumentCount;
         while (!consumePrefix(source, "|")) {
             const auto name = readMethodArgument(source);
             if (name.empty() || name == argument || std::ranges::find(localNames, name) != localNames.end()) {
@@ -242,7 +256,7 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
         if (found == localNames.end()) {
             throw std::runtime_error(invalidMethod);
         }
-        return static_cast<unsigned>(found - localNames.begin()) + 1;
+        return static_cast<unsigned>(found - localNames.begin()) + argumentCount;
     };
     const auto emitLocal = [&](std::string_view name) {
         emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
@@ -285,6 +299,9 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
                 emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
             } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
                 emitNextPutByte(text);
+            } else if (selector == "printDigitOn" && consumePrefix(text, ":")) {
+                emitLocal(readIdentifier(text));
+                emitSend(bytecodes, objectLiteral(objects.printDigitOnSelector), 1);
             } else {
                 throw std::runtime_error(invalidMethod);
             }
@@ -303,10 +320,22 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
             } else if (!selector.empty()) {
                 throw std::runtime_error(invalidMethod);
             }
+        } else if (name == "ByteWriteBuffer" && std::ranges::find(localNames, name) == localNames.end()) {
+            if (readIdentifier(text) != "new") {
+                throw std::runtime_error(invalidMethod);
+            }
+            emitPushLiteral(bytecodes, objectLiteral(objects.byteWriteBufferClass));
+            emitSend(bytecodes, objectLiteral(objects.newSelector), 0);
         } else {
             emitLocal(name);
             if (consumePrefix(text, "+")) {
                 emitAddition(text);
+            } else {
+                auto tail = text;
+                if (readIdentifier(tail) == "contents") {
+                    text = tail;
+                    emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
+                }
             }
         }
     };
@@ -443,19 +472,23 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
     for (const auto& [index, value] : integerLiterals) {
         literals[index] = heap.newSmallInteger(objects.smallIntegerClass, value);
     }
-    return heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + 1);
+    // Methods loaded later must send the same selector to the SmallInteger class.
+    const auto selector = selectorName == "printDigitOn" && argumentCount == 1 ? objects.printDigitOnSelector : Oop{};
+    return {heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + argumentCount), selector};
 }
 
 } // namespace
 
 BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                     std::string_view source) {
-    return installBootstrapMethod(heap, compileBootstrapMethod(heap, objects, source));
+    const auto [method, selector] = compileBootstrapMethod(heap, objects, source);
+    return installBootstrapMethod(heap, method, selector);
 }
 
 Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
                         std::string_view source) {
-    return installBootstrapMethod(heap, klass, compileBootstrapMethod(heap, objects, source));
+    const auto [method, selector] = compileBootstrapMethod(heap, objects, source);
+    return installOnClass(heap, klass, method, selector);
 }
 
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,

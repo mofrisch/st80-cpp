@@ -20,7 +20,7 @@ struct BootstrapMethod {
 [[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                                     std::string_view source);
 
-// Installs a one-argument method with temporaries, whileTrue: loops, and ifTrue: guards.
+// Installs a unary or one-argument method with temporaries, whileTrue: loops, and ifTrue: guards.
 [[nodiscard]] BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                   std::string_view source);
 

@@ -19,7 +19,8 @@ enum class Primitive : unsigned int {
     stringByteAt = 129,
     byteWriteBufferNextPutByte = 130,
     byteWriteBufferContents = 131,
-    terminalOutputNextPutByte = 132
+    terminalOutputNextPutByte = 132,
+    byteWriteBufferNew = 133
 };
 
 struct TerminalInput {

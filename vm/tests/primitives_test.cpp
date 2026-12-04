@@ -511,6 +511,41 @@ void writesBytesAndReturnsSmalltalkString() {
     }
 }
 
+void allocatesFreshByteWriteBuffersBySend() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{objects.byteWriteBufferClass, objects.newSelector}, sendUnaryAndReturn);
+    const auto first = st80::executeMethod(heap, caller);
+    const auto second = st80::executeMethod(heap, caller);
+    if (first == second || heap.classOf(first) != objects.byteWriteBufferClass ||
+        heap.classOf(second) != objects.byteWriteBufferClass) {
+        throw std::runtime_error("Each ByteWriteBuffer new send must create a distinct buffer of the requested class");
+    }
+    heap.appendByte(first, std::byte{0x33});
+    const auto contents = heap.byteWriteBufferContents(second);
+    if (heap.classOf(contents) != objects.stringClass || !heap.stringValue(contents).empty()) {
+        throw std::runtime_error("A fresh ByteWriteBuffer must have empty contents of the bootstrap String class");
+    }
+}
+
+void rejectsInvalidByteWriteBufferNewInvocation() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr auto newBuffer = st80::Primitive::byteWriteBufferNew;
+    if (st80::tryPrimitive(heap, &heap, newBuffer, objects.byteWriteBufferClass, std::array{objects.nilObject}) ||
+        st80::tryPrimitive(heap, &heap, newBuffer, st80::Oop{}, {}) ||
+        st80::tryPrimitive(heap, &heap, newBuffer, objects.nilObject, {})) {
+        throw std::runtime_error("ByteWriteBuffer new must decline extra arguments and missing class metadata");
+    }
+
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{objects.byteWriteBufferClass, objects.newSelector}, sendUnaryAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), caller));
+    }, "ByteWriteBuffer new requires a mutable heap");
+}
+
 void declinesByteWriteBufferPrimitivesForInvalidOperands() {
     Heap heap;
     const auto buffer = heap.newByteWriteBuffer({}, {});
@@ -590,6 +625,8 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},
         TestCase{"rejectsStringByteAtOnReadOnlyHeap", rejectsStringByteAtOnReadOnlyHeap},
         TestCase{"writesBytesAndReturnsSmalltalkString", writesBytesAndReturnsSmalltalkString},
+        TestCase{"allocatesFreshByteWriteBuffersBySend", allocatesFreshByteWriteBuffersBySend},
+        TestCase{"rejectsInvalidByteWriteBufferNewInvocation", rejectsInvalidByteWriteBufferNewInvocation},
         TestCase{"declinesByteWriteBufferPrimitivesForInvalidOperands",
                  declinesByteWriteBufferPrimitivesForInvalidOperands},
         TestCase{"rejectsOutOfRangeWriteBufferBytes", rejectsOutOfRangeWriteBufferBytes},

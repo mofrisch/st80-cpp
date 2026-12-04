@@ -143,6 +143,20 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
         return arguments.front();
     }
+    case Primitive::byteWriteBufferNew: {
+        if (!arguments.empty() || receiver == Oop{}) {
+            return std::nullopt;
+        }
+        // The class-side method supplies the String class through the buffer class's slot.
+        const auto fields = heap.fields(receiver);
+        if (fields.size() != 1) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("ByteWriteBuffer new requires a mutable heap");
+        }
+        return allocationHeap->newByteWriteBuffer(receiver, fields.front());
+    }
     case Primitive::none:
     default:
         return std::nullopt;

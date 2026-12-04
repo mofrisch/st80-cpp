@@ -40,7 +40,8 @@ if(BUILD_TESTING)
         ST80_SKIP_XS_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/skipXsFrom.st"
         ST80_READ_LINE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/readLineFrom.st"
         ST80_WRITE_STRING_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/writeString.st"
-        ST80_PRINT_DIGIT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printDigitOn.st")
+        ST80_PRINT_DIGIT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printDigitOn.st"
+        ST80_PRINT_STRING_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printString.st")
 
     # CTest needs a fixed include path. Multi-config builds have separate test executables.
     set(vm_test_include "${CMAKE_CURRENT_BINARY_DIR}/vm-tests.cmake")

@@ -66,7 +66,14 @@ BootstrapObjects bootstrap(Heap& heap) {
     const auto sizeMethod = heap.newCompiledMethod({}, {}, {}, std::to_underlying(Primitive::size));
     heap.installMethod(stringClass, sizeSelector, sizeMethod);
 
-    const auto byteWriteBufferClass = heap.newInstance({}, 0);
+    const auto byteWriteBufferMetaclass = heap.newInstance({}, 0);
+    const auto byteWriteBufferClass = heap.newInstance(byteWriteBufferMetaclass, 1);
+    heap.fields(byteWriteBufferClass).front() = stringClass;
+    const auto newSelector = heap.newInstance({}, 0);
+    const auto newBufferMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::byteWriteBufferNew));
+    heap.installMethod(byteWriteBufferMetaclass, newSelector, newBufferMethod);
+
     const auto nextPutByteSelector = heap.newInstance({}, 0);
     const auto nextPutByteMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::byteWriteBufferNextPutByte));
@@ -101,6 +108,8 @@ BootstrapObjects bootstrap(Heap& heap) {
         .contentsSelector = contentsSelector,
         .standardOutput = standardOutput,
         .sizeSelector = sizeSelector,
+        .newSelector = newSelector,
+        .printDigitOnSelector = heap.newInstance({}, 0),
     };
 }
 
