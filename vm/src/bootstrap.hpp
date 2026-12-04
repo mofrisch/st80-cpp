@@ -8,6 +8,7 @@ struct BootstrapObjects {
     Oop smallIntegerClass;
     Oop yourselfSelector;
     Oop additionSelector;
+    Oop subtractionSelector;
     Oop nilObject;
     Oop trueObject;
     Oop falseObject;
@@ -28,6 +29,7 @@ struct BootstrapObjects {
     Oop newSelector;
     Oop printDigitOnSelector;
     Oop printOnSelector;
+    Oop printNegativeOnSelector;
     Oop readLineFromSelector;
     Oop evaluateSelector;
     Oop invalidExpression;

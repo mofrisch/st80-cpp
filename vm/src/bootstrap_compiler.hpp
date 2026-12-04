@@ -26,7 +26,7 @@ struct BootstrapMethod {
 [[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                                     std::string_view source);
 
-// Installs a unary or one-argument method with temporaries, whileTrue: loops, and ifTrue: guards.
+// Installs a unary or one-argument method with an optional primitive and bytecode body.
 [[nodiscard]] BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                   std::string_view source);
 
@@ -34,7 +34,7 @@ struct BootstrapMethod {
 [[nodiscard]] Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
                                       std::string_view source);
 
-// Compiles integer literals, yourself, addition, and ifTrue: on a Boolean literal.
+// Compiles integer literals, yourself, addition, subtraction, and ifTrue: on a Boolean literal.
 // An ifTrue: block contains a single decimal SmallInteger literal.
 // Throws BootstrapSourceError if the source cannot be compiled.
 [[nodiscard]] Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,

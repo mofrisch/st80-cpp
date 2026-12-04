@@ -155,7 +155,7 @@ void rejectsInvalidBootstrapExpressions() {
         std::pair{"yourself", "Expected a decimal SmallInteger literal"},
         std::pair{"42x", "Expected a decimal SmallInteger literal"},
         std::pair{"9223372036854775808", "SmallInteger literal out of range"},
-        std::pair{"42 yourself yourself", "Expected yourself or + after the SmallInteger literal"},
+        std::pair{"42 yourself yourself", "Expected yourself, + or - after the SmallInteger literal"},
         std::pair{"1 +", "Expected a decimal SmallInteger literal"},
         std::pair{"1 + 2.5", "Expected a decimal SmallInteger literal"},
         std::pair{"true", "Expected ifTrue: after the Boolean literal"},
@@ -392,14 +392,13 @@ void loadsWriteStringFromSmalltalkSource() {
 void loadsPrintDigitOnFromSmalltalkSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    const auto selector = st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
-                                                   readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH));
+    const auto selector = objects.printDigitOnSelector;
     const auto method = heap.lookupMethod(objects.smallIntegerClass, selector);
     constexpr std::array bytecodes{
         std::byte{0x70}, std::byte{0x22}, std::byte{0xE1}, std::byte{0x69}, // Compute and store the digit byte.
         std::byte{0x10}, std::byte{0x11}, std::byte{0xE3}, std::byte{0x7C}, // Send nextPutByte: to the argument.
     };
-    if (selector != objects.printDigitOnSelector || !method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+    if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
         throw std::runtime_error("Expected the Blue Book bytecodes for printDigitOn: on SmallInteger");
     }
 
@@ -424,19 +423,9 @@ void loadsPrintDigitOnFromSmalltalkSource() {
     }
 }
 
-void loadIntegerPrintingMethods(Heap& heap, const st80::BootstrapObjects& objects) {
-    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
-                                               readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
-    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
-                                               readSmalltalkSource(ST80_PRINT_ON_SOURCE_PATH)));
-    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
-                                               readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH)));
-}
-
 void loadsPrintStringFromSmalltalkSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    loadIntegerPrintingMethods(heap, objects);
     const auto selector = objects.printStringSelector;
     const auto method = heap.lookupMethod(objects.smallIntegerClass, selector);
     constexpr std::array bytecodes{
@@ -456,6 +445,10 @@ void loadsPrintStringFromSmalltalkSource() {
         std::pair{"42+1", "43"},
         std::pair{"1002", "1002"},
         std::pair{"9223372036854775807", "9223372036854775807"},
+        std::pair{"-9", "-9"},
+        std::pair{"-10", "-10"},
+        std::pair{"-1002", "-1002"},
+        std::pair{"-9223372036854775808", "-9223372036854775808"},
     };
     for (const auto& [source, expected] : cases) {
         const auto expression = st80::compileBootstrapExpression(heap, objects, source);
@@ -477,7 +470,6 @@ void loadsPrintStringFromSmalltalkSource() {
 void loadReplMethods(Heap& heap, const st80::BootstrapObjects& objects) {
     static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH)));
-    loadIntegerPrintingMethods(heap, objects);
     static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.invalidExpression),
         readSmalltalkSource(ST80_INVALID_EXPRESSION_PRINT_SOURCE_PATH)));
@@ -536,6 +528,7 @@ void runsSmalltalkReplUntilEof() {
     constexpr std::array cases{
         std::pair{"1 + 2\n2 + 3", "st80v0.1> 3\nst80v0.1> 5\nst80v0.1> "},
         std::pair{"42+1\n", "st80v0.1> 43\nst80v0.1> "},
+        std::pair{"42-1\n-42--1\n1-1", "st80v0.1> 41\nst80v0.1> -41\nst80v0.1> 0\nst80v0.1> "},
         std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"\n\n42+1\n", "st80v0.1> st80v0.1> st80v0.1> 43\nst80v0.1> "},
         std::pair{"", "st80v0.1> "},
@@ -851,6 +844,26 @@ void rejectsInvalidTemporaryDeclarations() {
     }
 }
 
+void loadsBinaryPrimitiveMethodWithFallback() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto [receiver, selector] = st80::loadBootstrapMethod(heap, objects, "+ operand <primitive: 1> ^operand");
+    const auto operand = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, operand, selector}, sendOneAndReturn);
+    if (selector != objects.additionSelector) {
+        throw std::runtime_error("A loaded binary method must share the bootstrap selector");
+    }
+    expectResult(heap, caller, operand, "The primitive fallback must return the original argument");
+}
+
+void rejectsInvalidPrimitiveDeclarations() {
+    constexpr auto invalidPrimitive = "Expected a positive primitive number followed by >";
+    for (const auto* source : {"method <primitive: 1", "method <primitive: >", "method <primitive: 0>",
+                               "method <primitive: 1x>", "method <primitive: 99999999999999999999>"}) {
+        expectInputMethodRejection(source, invalidPrimitive);
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -890,6 +903,8 @@ int main(int argc, char* argv[]) {
         TestCase{"compilesExtendedTemporaryAccess", compilesExtendedTemporaryAccess},
         TestCase{"rejectsInvalidBootstrapMethodSource", rejectsInvalidBootstrapMethodSource},
         TestCase{"rejectsInvalidTemporaryDeclarations", rejectsInvalidTemporaryDeclarations},
+        TestCase{"loadsBinaryPrimitiveMethodWithFallback", loadsBinaryPrimitiveMethodWithFallback},
+        TestCase{"rejectsInvalidPrimitiveDeclarations", rejectsInvalidPrimitiveDeclarations},
     };
     return st80::test::runTests(argc, argv, cases);
 }

@@ -193,6 +193,35 @@ void expectPrimitiveError(Operation operation, std::string_view expected) {
     throw std::runtime_error("Expected primitive to report: " + std::string{expected});
 }
 
+void validatesSmallIntegerSubtractionBounds() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    constexpr std::array boundaries{
+        std::pair{"-9223372036854775807 - 1", minimum},
+        std::pair{"-1 - -9223372036854775808", maximum},
+        std::pair{"-9223372036854775808 - -9223372036854775808", std::int64_t{0}},
+    };
+    for (const auto& [source, expected] : boundaries) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        const auto result = st80::executeMethod(heap, method);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("SmallInteger subtraction must accept its boundary results");
+        }
+    }
+    for (const auto* source : {"-9223372036854775808 - 1", "9223372036854775807 - -1"}) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        expectPrimitiveError<std::overflow_error>([&] {
+            static_cast<void>(st80::executeMethod(heap, method));
+        }, "SmallInteger subtraction overflow");
+    }
+    const auto method = st80::compileBootstrapExpression(heap, objects, "42-1");
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), method));
+    }, "SmallInteger subtraction requires a mutable heap");
+}
+
 void dividesSmallIntegersRoundingDown() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -757,6 +786,7 @@ int main(int argc, char* argv[]) {
                  declinesSmallIntegerAdditionForInvalidOperands},
         TestCase{"rejectsSmallIntegerAdditionOnReadOnlyHeap", rejectsSmallIntegerAdditionOnReadOnlyHeap},
         TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
+        TestCase{"validatesSmallIntegerSubtractionBounds", validatesSmallIntegerSubtractionBounds},
         TestCase{"declinesSmallIntegerEqualityForInvalidOperands",
                  declinesSmallIntegerEqualityForInvalidOperands},
         TestCase{"dividesSmallIntegersRoundingDown", dividesSmallIntegersRoundingDown},

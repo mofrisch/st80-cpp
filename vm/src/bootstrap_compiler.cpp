@@ -202,25 +202,75 @@ struct CompiledBootstrapMethod {
     Oop selector;
 };
 
+using SelectorBinding = std::pair<std::string_view, Oop>;
+
+unsigned readPrimitiveNumber(std::string_view& source) {
+    if (!consumePrefix(source, "<primitive:")) {
+        return 0;
+    }
+
+    constexpr auto invalidPrimitive = "Expected a positive primitive number followed by >";
+    const auto close = source.find('>');
+    if (close == std::string_view::npos) {
+        throw BootstrapSourceError(invalidPrimitive);
+    }
+    const auto number = trim(source.substr(0, close));
+    if (number.empty()) {
+        throw BootstrapSourceError(invalidPrimitive);
+    }
+    unsigned primitive{};
+    const auto* numberEnd = number.data() + number.size();
+    const auto [end, error] = std::from_chars(number.data(), numberEnd, primitive);
+    if (error != std::errc{} || end != numberEnd || primitive == 0) {
+        throw BootstrapSourceError(invalidPrimitive);
+    }
+    source.remove_prefix(close + 1);
+    return primitive;
+}
+
 CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
     constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     source = trim(source);
     const auto methodSource = source;
-    const auto selectorName = readIdentifier(source);
-    if (selectorName.empty()) {
-        throw std::runtime_error(invalidMethod);
-    }
-    std::string_view argument;
-    if (source.starts_with(':')) {
+    const std::array binarySelectors{
+        SelectorBinding{"==", objects.identitySelector},
+        SelectorBinding{"=", objects.equalitySelector},
+        SelectorBinding{"<", objects.lessThanSelector},
+        SelectorBinding{"+", objects.additionSelector},
+        SelectorBinding{"-", objects.subtractionSelector},
+        SelectorBinding{"//", objects.floorDivideSelector},
+        SelectorBinding{"\\\\", objects.moduloSelector},
+    };
+    auto spelling = readIdentifier(source);
+    Oop binarySelector;
+    bool expectsArgument = true;
+    if (spelling.empty()) {
+        const auto binding = std::ranges::find_if(binarySelectors, [&](const auto& entry) {
+            return source.starts_with(entry.first);
+        });
+        if (binding == binarySelectors.end()) {
+            throw std::runtime_error(invalidMethod);
+        }
+        source.remove_prefix(binding->first.size());
+        binarySelector = binding->second;
+    } else if (source.starts_with(':')) {
         source.remove_prefix(1);
+        spelling = methodSource.substr(0, spelling.size() + 1);
+    } else {
+        if (trim(source).starts_with(':')) {
+            throw std::runtime_error(invalidMethod);
+        }
+        expectsArgument = false;
+    }
+
+    std::string_view argument;
+    if (expectsArgument) {
         argument = readMethodArgument(source);
         if (argument.empty()) {
             throw std::runtime_error(invalidMethod);
         }
-    } else if (trim(source).starts_with(':')) {
-        throw std::runtime_error(invalidMethod);
     }
-    const auto argumentCount = argument.empty() ? 0u : 1u;
+    const auto argumentCount = expectsArgument ? 1u : 0u;
 
     std::vector<std::string_view> localNames;
     if (consumePrefix(source, "|")) {
@@ -236,6 +286,24 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             }
             localNames.push_back(name);
         }
+    }
+
+    // Methods that call one another share the selector supplied by the bootstrap.
+    const std::array installedSelectors{
+        SelectorBinding{"yourself", objects.yourselfSelector},
+        SelectorBinding{"printDigitOn:", objects.printDigitOnSelector},
+        SelectorBinding{"printOn:", objects.printOnSelector},
+        SelectorBinding{"printNegativeOn:", objects.printNegativeOnSelector},
+        SelectorBinding{"readLineFrom:", objects.readLineFromSelector},
+        SelectorBinding{"printString", objects.printStringSelector},
+        SelectorBinding{"writeString:", objects.writeStringSelector},
+        SelectorBinding{"printResultOf:", objects.printResultOfSelector},
+    };
+    const auto installed = std::ranges::find(installedSelectors, spelling, &SelectorBinding::first);
+    const auto selector = installed == installedSelectors.end() ? binarySelector : installed->second;
+    const auto primitive = readPrimitiveNumber(source);
+    if (primitive != 0 && trim(source).empty()) {
+        return {heap.newCompiledMethod({}, {}, {}, primitive, localNames.size() + argumentCount), selector};
     }
 
     std::vector<std::byte> bytecodes;
@@ -304,9 +372,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         stringLiterals.emplace_back(index, std::move(literal));
         emitPushLiteral(bytecodes, index);
     };
-    using SelectorBinding = std::pair<std::string_view, Oop>;
     const std::array arithmeticSelectors{
         SelectorBinding{"+", objects.additionSelector},
+        SelectorBinding{"-", objects.subtractionSelector},
         SelectorBinding{"//", objects.floorDivideSelector},
         SelectorBinding{"\\\\", objects.moduloSelector},
     };
@@ -314,7 +382,12 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         for (const auto& [spelling, selector] : arithmeticSelectors) {
             if (consumePrefix(text, spelling)) {
                 const auto index = objectLiteral(selector);
-                emitNextInteger(text);
+                const auto argumentName = readIdentifier(text);
+                if (argumentName.empty()) {
+                    emitNextInteger(text);
+                } else {
+                    emitVariable(argumentName);
+                }
                 emitSend(bytecodes, index, 1);
                 return true;
             }
@@ -333,6 +406,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     const std::array printSelectors{
         SelectorBinding{"printDigitOn", objects.printDigitOnSelector},
         SelectorBinding{"printOn", objects.printOnSelector},
+        SelectorBinding{"printNegativeOn", objects.printNegativeOnSelector},
         SelectorBinding{"writeString", objects.writeStringSelector},
         SelectorBinding{"printResultOf", objects.printResultOfSelector},
     };
@@ -361,7 +435,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
                 return;
             }
             const auto selector = readIdentifier(text);
-            if (selector == "contents") {
+            if (selector.empty()) {
+                return;
+            } else if (selector == "contents") {
                 emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
             } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
                 emitNextPutByte(text);
@@ -552,19 +628,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     for (const auto& [index, value] : stringLiterals) {
         literals[index] = heap.newString(objects.stringClass, value);
     }
-    // Methods that call one another share the selector supplied by the bootstrap.
-    const std::array installedSelectors{
-        SelectorBinding{"printDigitOn:", objects.printDigitOnSelector},
-        SelectorBinding{"printOn:", objects.printOnSelector},
-        SelectorBinding{"readLineFrom:", objects.readLineFromSelector},
-        SelectorBinding{"printString", objects.printStringSelector},
-        SelectorBinding{"writeString:", objects.writeStringSelector},
-        SelectorBinding{"printResultOf:", objects.printResultOfSelector},
-    };
-    const auto spelling = methodSource.substr(0, selectorName.size() + argumentCount);
-    const auto binding = std::ranges::find(installedSelectors, spelling, &SelectorBinding::first);
-    const auto selector = binding == installedSelectors.end() ? Oop{} : binding->second;
-    return {heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + argumentCount), selector};
+    return {heap.newCompiledMethod({}, literals, bytecodes, primitive, localNames.size() + argumentCount), selector};
 }
 
 } // namespace
@@ -584,7 +648,7 @@ Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                std::string_view source) {
     source = trim(source);
-    const auto separator = std::min(source.find_first_of(whitespace), source.find('+'));
+    const auto separator = std::min(source.find_first_of(whitespace), source.find_first_of("+-", 1));
     const auto receiverLiteral = source.substr(0, separator);
     const auto message = separator == std::string_view::npos
         ? std::string_view{} : trim(source.substr(separator));
@@ -595,7 +659,7 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
     }
 
     const auto value = parseSmallInteger(receiverLiteral);
-    if (message.starts_with('+')) {
+    if (message.starts_with('+') || message.starts_with('-')) {
         const auto argument = parseSmallInteger(trim(message.substr(1)));
         const auto receiver = heap.newSmallInteger(objects.smallIntegerClass, value);
         const auto operand = heap.newSmallInteger(objects.smallIntegerClass, argument);
@@ -603,12 +667,13 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
             encode(Opcode::pushLiteral, 0), encode(Opcode::pushLiteral, 1),
             encode(Opcode::sendOne, 2), returnTop,
         };
-        return heap.newCompiledMethod({}, std::array{receiver, operand, objects.additionSelector},
+        const auto selector = message.front() == '+' ? objects.additionSelector : objects.subtractionSelector;
+        return heap.newCompiledMethod({}, std::array{receiver, operand, selector},
                                       bytecodes);
     }
 
     if (!message.empty() && message != "yourself") {
-        throw BootstrapSourceError("Expected yourself or + after the SmallInteger literal");
+        throw BootstrapSourceError("Expected yourself, + or - after the SmallInteger literal");
     }
     const auto integer = heap.newSmallInteger(objects.smallIntegerClass, value);
     if (message.empty()) {

@@ -36,19 +36,29 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             return heap.classOf(receiver);
         }
         return std::nullopt;
-    case Primitive::smallIntegerAdd: {
+    case Primitive::smallIntegerAdd:
+    case Primitive::smallIntegerSubtract: {
         if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
             !heap.isSmallInteger(arguments.front())) {
             return std::nullopt;
         }
+        const auto subtract = primitive == Primitive::smallIntegerSubtract;
         if (allocationHeap == nullptr) {
-            throw std::runtime_error("SmallInteger addition requires a mutable heap");
+            throw std::runtime_error(subtract ? "SmallInteger subtraction requires a mutable heap"
+                                              : "SmallInteger addition requires a mutable heap");
         }
 
         const auto left = heap.smallIntegerValue(receiver);
         const auto right = heap.smallIntegerValue(arguments.front());
         constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
         constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+        if (subtract) {
+            // Check the difference directly since negating the minimum integer would overflow.
+            if ((right > 0 && left < minimum + right) || (right < 0 && left > maximum + right)) {
+                throw std::overflow_error("SmallInteger subtraction overflow");
+            }
+            return allocationHeap->newSmallInteger(heap.classOf(receiver), left - right);
+        }
         // Check both bounds before performing signed addition.
         if ((right > 0 && left > maximum - right) || (right < 0 && left < minimum - right)) {
             throw std::overflow_error("SmallInteger addition overflow");
@@ -202,7 +212,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
 
         const auto bindings = heap.literals(method);
-        if (bindings.size() != 7) {
+        if (bindings.size() != 8) {
             throw std::runtime_error("String evaluate requires bootstrap expression bindings");
         }
         BootstrapObjects objects{};
@@ -212,6 +222,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         objects.nilObject = bindings[3];
         objects.trueObject = bindings[4];
         objects.falseObject = bindings[5];
+        objects.subtractionSelector = bindings[7];
         Oop expression;
         try {
             expression = compileBootstrapExpression(*allocationHeap, objects, heap.stringValue(receiver));

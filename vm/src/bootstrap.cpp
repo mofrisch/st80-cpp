@@ -1,5 +1,6 @@
 #include "bootstrap.hpp"
-#include "interpreter.hpp"
+#include "SmallIntegerMethods.hpp"
+#include "bootstrap_compiler.hpp"
 #include "primitives.hpp"
 
 #include <array>
@@ -24,44 +25,15 @@ BootstrapObjects bootstrap(Heap& heap) {
 
     const auto yourselfSelector = heap.newInstance({}, 0);
     const auto additionSelector = heap.newInstance({}, 0);
-
-    // Compile yourself (^self) directly while bootstrapping the VM.
-    constexpr std::array yourselfBytecodes{
-        static_cast<std::byte>(Opcode::pushReceiver),
-        static_cast<std::byte>(Opcode::returnTop),
-    };
-    const auto yourselfMethod = heap.newCompiledMethod({}, {}, yourselfBytecodes);
-    heap.installMethod(smallIntegerClass, yourselfSelector, yourselfMethod);
-
-    const auto additionMethod = heap.newCompiledMethod(
-        {}, {}, {}, std::to_underlying(Primitive::smallIntegerAdd));
-    heap.installMethod(smallIntegerClass, additionSelector, additionMethod);
-
+    const auto subtractionSelector = heap.newInstance({}, 0);
     const auto equalitySelector = heap.newInstance({}, 0);
-    const auto equalityMethod = heap.newCompiledMethod(
-        {}, {}, {}, std::to_underlying(Primitive::smallIntegerEqual));
-    heap.installMethod(smallIntegerClass, equalitySelector, equalityMethod);
-
     const auto lessThanSelector = heap.newInstance({}, 0);
-    const auto lessThanMethod = heap.newCompiledMethod(
-        {}, {}, {}, std::to_underlying(Primitive::smallIntegerLessThan));
-    heap.installMethod(smallIntegerClass, lessThanSelector, lessThanMethod);
-
     const auto floorDivideSelector = heap.newInstance({}, 0);
-    const auto floorDivideMethod = heap.newCompiledMethod(
-        {}, {}, {}, std::to_underlying(Primitive::smallIntegerFloorDivide));
-    heap.installMethod(smallIntegerClass, floorDivideSelector, floorDivideMethod);
-
     const auto moduloSelector = heap.newInstance({}, 0);
-    const auto moduloMethod = heap.newCompiledMethod(
-        {}, {}, {}, std::to_underlying(Primitive::smallIntegerModulo));
-    heap.installMethod(smallIntegerClass, moduloSelector, moduloMethod);
 
     const auto identitySelector = heap.newInstance({}, 0);
     const auto identityMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
-    // The bootstrap has no inherited lookup yet, so install identity on each relevant class.
-    heap.installMethod(smallIntegerClass, identitySelector, identityMethod);
     heap.installMethod(heap.classOf(nilObject), identitySelector, identityMethod);
 
     const auto terminalInputClass = heap.newInstance({}, 0);
@@ -88,7 +60,7 @@ BootstrapObjects bootstrap(Heap& heap) {
     // Keep the expression compiler's bindings with this method so they survive another bootstrap.
     const auto evaluateMethod = heap.newCompiledMethod(
         {}, std::array{smallIntegerClass, yourselfSelector, additionSelector, nilObject, trueObject, falseObject,
-                       invalidExpression},
+                       invalidExpression, subtractionSelector},
         {}, std::to_underlying(Primitive::bootstrapEvaluate));
     heap.installMethod(stringClass, evaluateSelector, evaluateMethod);
 
@@ -116,10 +88,11 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::terminalOutputNextPutByte));
     heap.installMethod(terminalOutputClass, nextPutByteSelector, outputNextPutByteMethod);
 
-    return {
+    const BootstrapObjects objects{
         .smallIntegerClass = smallIntegerClass,
         .yourselfSelector = yourselfSelector,
         .additionSelector = additionSelector,
+        .subtractionSelector = subtractionSelector,
         .nilObject = nilObject,
         .trueObject = trueObject,
         .falseObject = falseObject,
@@ -140,6 +113,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .newSelector = newSelector,
         .printDigitOnSelector = heap.newInstance({}, 0),
         .printOnSelector = heap.newInstance({}, 0),
+        .printNegativeOnSelector = heap.newInstance({}, 0),
         .readLineFromSelector = heap.newInstance({}, 0),
         .evaluateSelector = evaluateSelector,
         .invalidExpression = invalidExpression,
@@ -147,6 +121,10 @@ BootstrapObjects bootstrap(Heap& heap) {
         .writeStringSelector = heap.newInstance({}, 0),
         .printResultOfSelector = heap.newInstance({}, 0),
     };
+    for (const auto source : smallIntegerMethods) {
+        static_cast<void>(loadBootstrapMethod(heap, objects, smallIntegerClass, source));
+    }
+    return objects;
 }
 
 } // namespace st80

@@ -1,0 +1,2 @@
+== anObject
+    <primitive: 110>

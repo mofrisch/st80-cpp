@@ -1,0 +1,2 @@
+- anInteger
+    <primitive: 2>

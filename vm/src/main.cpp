@@ -33,9 +33,6 @@ int main() try {
 
     const auto outputClass = heap.classOf(objects.standardOutput);
     static_cast<void>(loadMethod(objects.byteWriteBufferClass, "readLineFrom.st"));
-    static_cast<void>(loadMethod(objects.smallIntegerClass, "printDigitOn.st"));
-    static_cast<void>(loadMethod(objects.smallIntegerClass, "printOn.st"));
-    static_cast<void>(loadMethod(objects.smallIntegerClass, "printString.st"));
     static_cast<void>(loadMethod(heap.classOf(objects.invalidExpression), "invalidExpressionPrintString.st"));
     static_cast<void>(loadMethod(outputClass, "writeString.st"));
     static_cast<void>(loadMethod(outputClass, "printResultOf.st"));
