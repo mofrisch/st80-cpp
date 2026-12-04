@@ -125,6 +125,14 @@ void compilesSmallIntegerAddition() {
     if (heap.smallIntegerValue(st80::executeMethod(heap, signedMethodWithInternedSelector)) != -1) {
         throw std::runtime_error("Interned selectors must not change how an adjacent negative operand is read");
     }
+
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(heap, objects, "SmallInteger>>+- other ^other"));
+    const auto binarySelector = st80::compileBootstrapExpression(heap, objects, "1 +- 2");
+    const auto singletonOperand = st80::compileBootstrapExpression(heap, objects, "1 +-nil");
+    if (heap.smallIntegerValue(st80::executeMethod(heap, binarySelector)) != 2 ||
+        st80::executeMethod(heap, singletonOperand) != objects.nilObject) {
+        throw std::runtime_error("A two-character selector must remain intact before a space or a singleton");
+    }
 }
 
 void compilesGroupedAndChainedExpressions() {
@@ -274,6 +282,7 @@ void compilesRadixIntegerLiterals() {
     constexpr std::array cases{
         std::pair{"2r101010", std::int64_t{42}},
         std::pair{"16r-FF", std::int64_t{-255}},
+        std::pair{"-16rFF", std::int64_t{-255}},
         std::pair{"36rZ", std::int64_t{35}},
         std::pair{"16rFF+2r1", std::int64_t{256}},
         std::pair{"16r7FFFFFFFFFFFFFFF", std::numeric_limits<std::int64_t>::max()},
@@ -305,6 +314,9 @@ void rejectsMalformedExtendedBootstrapSyntax() {
         "#(1 (2 3)",
         "#(1 $",
         "#(1 #)",
+        "#(-",
+        "#(1 ])",
+        "#(name:=1)",
         "1r0",
         "37r0",
         "999999999999999999999999999999rF",
@@ -318,6 +330,7 @@ void rejectsMalformedExtendedBootstrapSyntax() {
         "16r8000000000000000",
         "16r-8000000000000001",
         "2r1.1",
+        "16r1.A",
         "| x | x := 1. x +",
         "1. . 2",
     };
@@ -401,6 +414,8 @@ void compilesMultipleStatementsAsOneReplInput() {
     const auto trailingSpace = st80::compileBootstrapExpression(heap, objects, "1. $ ");
     expectResult(heap, trailingSpace, heap.characterObject(' ').value(),
                  "A Character literal must still consume trailing input whitespace");
+    const auto emptyDoIt = st80::compileBootstrapExpression(heap, objects, "| unused |");
+    expectResult(heap, emptyDoIt, objects.nilObject, "A do-it declaring only temporaries must return nil");
 }
 
 void compilesComparisonsAndSingletons() {
@@ -464,6 +479,8 @@ void rejectsInvalidBootstrapExpressions() {
         std::pair{"yourself", "Expected a decimal SmallInteger literal"},
         std::pair{"9223372036854775808", "SmallInteger literal out of range"},
         std::pair{"1 +", "Expected a decimal SmallInteger literal"},
+        std::pair{"1 +-", "Expected a decimal SmallInteger literal"},
+        std::pair{"missing:=1", "Invalid bootstrap method"},
         std::pair{"42 unknownKeyword:", "Expected a decimal SmallInteger literal"},
         std::pair{"1 + 2.5", "Unexpected text after expression"},
         std::pair{"2 + (3 * 4", "Expected a closing parenthesis"},
@@ -501,6 +518,42 @@ void characterLiteralsRequireTheCharacterTable() {
         throw;
     }
     throw std::runtime_error("Expected a missing character table to be reported");
+}
+
+void validatesArrayLiteralStorage() {
+    Heap heap;
+    try {
+        static_cast<void>(st80::compileBootstrapExpression(heap, {}, "#()"));
+        throw std::runtime_error("Expected an Array literal to require its class");
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} != "Array literals require a bootstrapped Array class") {
+            throw;
+        }
+    }
+
+    const auto objects = st80::bootstrap(heap);
+    const auto method = st80::compileBootstrapExpression(heap, objects, "#(-42 at:put: value)");
+    const auto result = st80::executeMethod(heap, method);
+    const auto fields = heap.fields(result);
+    if (fields.size() != 3 || heap.smallIntegerValue(fields[0]) != -42 ||
+        heap.stringValue(fields[1]) != "at:put:" || heap.stringValue(fields[2]) != "value") {
+        throw std::runtime_error("Expected a signed Array element and separate keyword and unary Symbols");
+    }
+
+    std::string source = "#(";
+    for (std::size_t index = 0; index < 65'535; ++index) {
+        source += "0 ";
+    }
+    source += ')';
+    try {
+        static_cast<void>(st80::compileBootstrapExpression(heap, objects, source));
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Array literal exceeds the supported indexed size") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected an Array literal over the heap's index limit to be rejected");
 }
 
 void enforcesBootstrapExpressionLimits() {
@@ -1404,8 +1457,83 @@ void rejectsInvalidSuperAndKeywordSends() {
     expectInputMethodRejection("test ^super yourself", missingSuperclass);
     expectInputMethodRejection("Object>>test ^super yourself", missingSuperclass);
     expectInputMethodRejection("Integer>>test ^super", "Expected a message after super");
+    expectInputMethodRejection("Integer>>test ^1 + super", "Expected a message after super");
+    expectInputMethodRejection("Integer>>test ^self isKindOf: super", "Expected a message after super");
     expectInputMethodRejection("Integer>>test ^super yourself; yourself", "A cascade cannot send directly to super");
     expectInputMethodRejection("Object>>test ^self isKindOf:", "Invalid bootstrap method");
+}
+
+void limitsMethodArgumentsAndKeywordSends() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    std::string pattern;
+    std::string arguments;
+    for (unsigned index = 1; index <= 31; ++index) {
+        pattern += "part: arg" + std::to_string(index) + ' ';
+        arguments += "part: " + std::to_string(index) + ' ';
+    }
+    st80::loadBootstrapClasses(heap, "Object subclass: #LongKeyword.");
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(heap, objects, "LongKeyword>>" + pattern + "^arg31"));
+    const auto expression = st80::compileBootstrapExpression(heap, objects, "LongKeyword new " + arguments + ".");
+    if (heap.smallIntegerValue(st80::executeMethod(heap, expression)) != 31) {
+        throw std::runtime_error("The largest keyword send must pass its final argument");
+    }
+
+    expectInputMethodRejection("first: value second: value ^value", "Invalid bootstrap method");
+    expectInputMethodRejection(pattern + "part: arg32 ^arg32", "Too many arguments in bootstrap method");
+    expectInputMethodRejection("test ^nil " + arguments + "part: 32", "Invalid bootstrap method");
+    expectInputMethodRejection("test | a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee | "
+        "^[ :overflow | overflow ]", "Invalid block argument in bootstrap method");
+    try {
+        static_cast<void>(st80::compileBootstrapExpression(heap, objects, "LongKeyword new " + arguments + "part: 32"));
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Unexpected text after expression") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected a keyword expression above the argument limit to be rejected");
+}
+
+void limitsLoadedMethodDepthAndJumpOffsets() {
+    expectInputMethodRejection("test ^" + std::string(128, '(') + "1" + std::string(128, ')'),
+                               "Bootstrap expression is nested too deeply");
+    std::string oversized = "1";
+    for (unsigned index = 0; index < 1023; ++index) {
+        oversized += " yourself";
+    }
+    expectInputMethodRejection("test ^[ " + oversized + " ]", "Block exceeds the Blue Book jump range");
+    expectInputMethodRejection("test (false) ifTrue: [ ^" + oversized + " ]. ^nil",
+                               "ifTrue: block exceeds the Blue Book jump range");
+}
+
+void preservesNonInlinedBlockSends() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    static_cast<void>(st80::defineBootstrapSubclass(heap, objects.objectClass, "BlockSends", ""));
+    constexpr std::array methods{
+        "BlockSends>>value (false) ifTrue: [ 1 ]. ^42",
+        "BlockSends>>value (false) ifTrue: [ ^1 ] yourself. ^42",
+        "BlockSends>>value (false) yourself. ^42",
+        "BlockSends>>value [:each | each] value: 1. ^42",
+        "BlockSends>>value [] value. ^42",
+        "BlockSends>>value [ false ] value. ^42",
+        "BlockSends>>value [ false ] whileTrue: 1. ^42",
+        "BlockSends>>value | running | running := true. "
+            "[ true yourself & running ] whileTrue: [ running := false ]. ^42",
+    };
+    for (const auto* source : methods) {
+        static_cast<void>(st80::loadQualifiedBootstrapMethod(heap, objects, source));
+        const auto method = st80::compileBootstrapExpression(heap, objects, "BlockSends new value");
+        if (heap.smallIntegerValue(st80::executeMethod(heap, method)) != 42) {
+            throw std::runtime_error("Invalid control-message result for " + std::string{source});
+        }
+    }
+
+    const auto argumentBlock = st80::compileBootstrapExpression(heap, objects, "false ifTrue: [ :unused | 42 ]");
+    if (st80::executeMethod(heap, argumentBlock) != objects.nilObject) {
+        throw std::runtime_error("The compiler must defer argument blocks to ordinary sends");
+    }
 }
 
 void comparesTwoTemporariesInAnIdentityGuard() {
@@ -1467,6 +1595,7 @@ void rejectsInvalidClassHierarchySourceBeforeRegistration() {
     constexpr std::array cases{
         std::pair{"123 subclass: #Class.", invalidDeclaration},
         std::pair{"nil invalid: #Class.", invalidDeclaration},
+        std::pair{"nil subclass #Class.", invalidDeclaration},
         std::pair{"nil subclass: Class.", invalidDeclaration},
         std::pair{"nil subclass: #Class", invalidDeclaration},
         std::pair{"nil subclass: #'Class", "Unterminated class name symbol"},
@@ -1504,6 +1633,124 @@ void rejectsInvalidClassHierarchySourceBeforeRegistration() {
         throw;
     }
     throw std::runtime_error("Expected the existing metaclass name to be rejected before registration");
+}
+
+void validatesSuperclassBeforeRuntimeClassRegistration() {
+    Heap heap;
+    const auto root = heap.newClass("Root", {});
+    const auto expectRejection = [&](st80::Oop superclass) {
+        try {
+            static_cast<void>(st80::defineBootstrapSubclass(heap, superclass, "Candidate", ""));
+        } catch (const st80::BootstrapSourceError& error) {
+            if (std::string_view{error.what()} != "Expected an ordinary superclass" ||
+                heap.findClass("Candidate") || heap.findClass("Candidate class")) {
+                throw;
+            }
+            return;
+        }
+        throw std::runtime_error("An inconsistent superclass must leave the class registry untouched");
+    };
+    expectRejection(root);
+    static_cast<void>(heap.newClass("Class", {}));
+    expectRejection(root);
+    const auto metaclassClass = heap.newClass("Metaclass", {});
+    expectRejection(heap.newInstance(root, 0));
+    const auto rootMetaclass = heap.newClass("Root class", {});
+    expectRejection(root);
+    heap.setClass(root, rootMetaclass);
+    expectRejection(root);
+    heap.setClass(rootMetaclass, metaclassClass);
+    const auto candidate = st80::defineBootstrapSubclass(heap, root, "Candidate", "");
+    if (heap.superclassOf(candidate) != root || heap.superclassOf(heap.classOf(candidate)) != rootMetaclass) {
+        throw std::runtime_error("A valid superclass must link both the new class and its metaclass");
+    }
+}
+
+void validatesQualifiedMethodDeclaration() {
+    Heap heap;
+    try {
+        st80::declareQualifiedBootstrapMethod(heap, "test ^self");
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Expected ClassName>> in method header" && !heap.findSymbol("test")) {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected the declaration to require a qualified method name");
+}
+
+void confinesMethodReplacementToTheSelectedClassAndSelector() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto base = st80::defineBootstrapSubclass(heap, objects.objectClass, "EditBase", "");
+    const auto child = st80::defineBootstrapSubclass(heap, base, "EditChild", "");
+    const auto selector = st80::loadBootstrapMethod(heap, objects, base, "value ^41");
+    const auto baseMethod = heap.lookupLocalMethod(base, selector);
+
+    const auto reject = [&](st80::Oop owner, std::string_view source, std::string_view selected, std::string_view error) {
+        try {
+            static_cast<void>(st80::loadBootstrapMethod(heap, objects, owner, source, selected));
+        } catch (const st80::BootstrapSourceError& caught) {
+            if (caught.what() == error) {
+                return;
+            }
+            throw;
+        }
+        throw std::runtime_error("An incompatible method replacement was accepted");
+    };
+    reject(child, "value ^42", "value", "Die ausgewählte Methode ist auf dieser Seite nicht definiert.");
+    reject(base, "unknown ^42", "unknown", "Die ausgewählte Methode ist auf dieser Seite nicht definiert.");
+    reject(base, "renamed ^42", "value", "Der Selektor der ausgewählten Methode muss gleich bleiben.");
+    if (!baseMethod || heap.lookupLocalMethod(base, selector) != baseMethod ||
+        heap.lookupLocalMethod(child, selector) || heap.findSymbol("renamed")) {
+        throw std::runtime_error("Rejected replacements must leave the existing method and selectors intact");
+    }
+
+    if (st80::loadBootstrapMethod(heap, objects, base, "EditBase>>value ^42", "value") != selector) {
+        throw std::runtime_error("Replacing a method must preserve the identity of its selector");
+    }
+    const auto method = st80::compileBootstrapExpression(heap, objects, "EditChild new value");
+    if (heap.smallIntegerValue(st80::executeMethod(heap, method)) != 42) {
+        throw std::runtime_error("A valid replacement must also take effect for inherited sends");
+    }
+}
+
+void compilesNativeClassReferencesBeforeBootstrappingGlobals() {
+    Heap heap;
+    const auto klass = heap.newClass("Standalone", {});
+    const auto [receiver, selector] = st80::loadBootstrapMethod(heap, {}, "reference ^Standalone");
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    expectResult(heap, caller, klass, "A loaded method must find registered classes before Smalltalk globals exist");
+}
+
+void limitsInstanceVariableOperands() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    std::string fields;
+    for (unsigned index = 0; index <= 64; ++index) {
+        fields += "slot" + std::to_string(index) + ' ';
+    }
+    const auto wideClass = st80::defineBootstrapSubclass(heap, objects.objectClass, "WideOperands", fields);
+    static_cast<void>(st80::loadBootstrapMethod(heap, objects, wideClass, "store: value slot63 := value. ^slot63"));
+    static_cast<void>(st80::loadBootstrapMethod(heap, objects, wideClass,
+        "storeThroughBlock: value ^([ slot63 := value ] value) + slot63"));
+    for (const auto* source : {"WideOperands new store: 42", "WideOperands new storeThroughBlock: 21"}) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        if (heap.smallIntegerValue(st80::executeMethod(heap, method)) != 42) {
+            throw std::runtime_error("Expected the highest encodable field offset to work");
+        }
+    }
+    for (const auto* source : {"read ^slot64", "store: value slot64 := value. ^value"}) {
+        try {
+            static_cast<void>(st80::loadBootstrapMethod(heap, objects, wideClass, source));
+        } catch (const st80::BootstrapSourceError& error) {
+            if (std::string_view{error.what()} == "Instance variable exceeds the Blue Book bytecode range") {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected an unencodable instance variable access to be rejected");
+    }
 }
 
 void validatesNamedAndInheritedInstanceLayoutsBeforeInstallingClasses() {
@@ -1546,6 +1793,7 @@ void rejectsMalformedBlocksAndComments() {
         std::pair{"block ^[:a a]", "Expected | after block arguments"},
         std::pair{"block ^[ 1. 2", "Expected a period or closing bracket in block body"},
         std::pair{"block ^[ ^1. 2 ]", "Expected a period or closing bracket in block body"},
+        std::pair{"block [ $", "Expected a character after $"},
         std::pair{"block ^(1 + 2", "Expected a closing parenthesis"},
         std::pair{"block \"unclosed", "Expected the closing quote of a Smalltalk comment"},
     };
@@ -1580,6 +1828,7 @@ int main(int argc, char* argv[]) {
         TestCase{"compilesIfTrueWithFalseReceiver", compilesIfTrueWithFalseReceiver},
         TestCase{"rejectsInvalidBootstrapExpressions", rejectsInvalidBootstrapExpressions},
         TestCase{"characterLiteralsRequireTheCharacterTable", characterLiteralsRequireTheCharacterTable},
+        TestCase{"validatesArrayLiteralStorage", validatesArrayLiteralStorage},
         TestCase{"enforcesBootstrapExpressionLimits", enforcesBootstrapExpressionLimits},
         TestCase{"loadsFirstByteOfFromSmalltalkSource", loadsFirstByteOfFromSmalltalkSource},
         TestCase{"compilesScannerIndexFromSource", compilesScannerIndexFromSource},
@@ -1615,9 +1864,18 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsMissingOrUnknownMethodClass", rejectsMissingOrUnknownMethodClass},
         TestCase{"compilesLexicalSuperSends", compilesLexicalSuperSends},
         TestCase{"rejectsInvalidSuperAndKeywordSends", rejectsInvalidSuperAndKeywordSends},
+        TestCase{"limitsMethodArgumentsAndKeywordSends", limitsMethodArgumentsAndKeywordSends},
+        TestCase{"limitsLoadedMethodDepthAndJumpOffsets", limitsLoadedMethodDepthAndJumpOffsets},
+        TestCase{"preservesNonInlinedBlockSends", preservesNonInlinedBlockSends},
         TestCase{"comparesTwoTemporariesInAnIdentityGuard", comparesTwoTemporariesInAnIdentityGuard},
         TestCase{"loadsClassHierarchyFromSource", loadsClassHierarchyFromSource},
         TestCase{"rejectsInvalidClassHierarchySourceBeforeRegistration", rejectsInvalidClassHierarchySourceBeforeRegistration},
+        TestCase{"validatesSuperclassBeforeRuntimeClassRegistration", validatesSuperclassBeforeRuntimeClassRegistration},
+        TestCase{"validatesQualifiedMethodDeclaration", validatesQualifiedMethodDeclaration},
+        TestCase{"confinesMethodReplacementToTheSelectedClassAndSelector",
+                 confinesMethodReplacementToTheSelectedClassAndSelector},
+        TestCase{"compilesNativeClassReferencesBeforeBootstrappingGlobals", compilesNativeClassReferencesBeforeBootstrappingGlobals},
+        TestCase{"limitsInstanceVariableOperands", limitsInstanceVariableOperands},
     };
     return st80::test::runTests(argc, argv, cases);
 }

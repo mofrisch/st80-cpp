@@ -75,7 +75,7 @@ Heap::CollectionStats Heap::collect(std::span<const Oop> roots) {
             for (auto method = methods_.lower_bound({object.index_, 0});
                  method != methods_.end() && method->first.first == object.index_; ++method) {
                 mark(Oop{method->first.second});
-                mark(method->second);
+                mark(method->second.method);
             }
         }
     }

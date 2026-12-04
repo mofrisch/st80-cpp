@@ -975,6 +975,18 @@ void declinesInvalidBootstrapSubclassInvocations() {
     }
 }
 
+void declinesSubclassDefinitionBeforeBootstrap() {
+    Heap heap;
+    const auto superclass = heap.newClass("Root", {});
+    const auto name = heap.internSymbol("Child");
+    const auto layout = heap.newString({}, "value");
+
+    if (st80::tryPrimitive(heap, &heap, st80::Primitive::bootstrapDefineSubclass,
+                          superclass, std::array{name, layout}) || heap.findClass("Child")) {
+        throw std::runtime_error("Subclass definition must fall back while the bootstrap objects are absent");
+    }
+}
+
 void returnsInvalidExpressionForRejectedSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -1291,6 +1303,24 @@ void declinesInvalidCompiledMethodAndClassQueries() {
     reject(Primitive::compiledMethodBytecodeAt, method, {heap.newSmallIntegerFromSize(1)}, false);
 }
 
+void returnsNilForMetaclassesWithoutASoleInstance() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto metaclassClass = heap.findClass("Metaclass").value();
+    const auto withoutSuffix = heap.newClass("DetachedMetaclass", metaclassClass);
+    const auto withoutOwner = heap.newClass("MissingOwner class", metaclassClass);
+    const auto soleInstance = [&](st80::Oop receiver) {
+        return st80::tryPrimitive(heap, nullptr, st80::Primitive::metaclassSoleInstance, receiver, {});
+    };
+
+    if (soleInstance(withoutSuffix) != objects.nilObject || soleInstance(withoutOwner) != objects.nilObject) {
+        throw std::runtime_error("An orphan metaclass must return the bootstrap nil instead of requesting fallback");
+    }
+    if (soleInstance(heap.classOf(objects.smallIntegerClass)) != objects.smallIntegerClass) {
+        throw std::runtime_error("A metaclass with an owner must return its sole instance");
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -1298,6 +1328,7 @@ int main(int argc, char* argv[]) {
     constexpr std::array cases{
         TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
         TestCase{"declinesInvalidCompiledMethodAndClassQueries", declinesInvalidCompiledMethodAndClassQueries},
+        TestCase{"returnsNilForMetaclassesWithoutASoleInstance", returnsNilForMetaclassesWithoutASoleInstance},
         TestCase{"rejectsInvalidClassReflectionInvocations", rejectsInvalidClassReflectionInvocations},
         TestCase{"internsOrdinaryClassNamesAsSymbols", internsOrdinaryClassNamesAsSymbols},
         TestCase{"readsPointerFieldsByOneBasedIndex", readsPointerFieldsByOneBasedIndex},
@@ -1336,6 +1367,7 @@ int main(int argc, char* argv[]) {
         TestCase{"definesSubclassesWithInheritedFieldsAndMetaclasses", definesSubclassesWithInheritedFieldsAndMetaclasses},
         TestCase{"rejectsClassDefinitionsWithoutChangingBindings", rejectsClassDefinitionsWithoutChangingBindings},
         TestCase{"declinesInvalidBootstrapSubclassInvocations", declinesInvalidBootstrapSubclassInvocations},
+        TestCase{"declinesSubclassDefinitionBeforeBootstrap", declinesSubclassDefinitionBeforeBootstrap},
         TestCase{"returnsInvalidExpressionForRejectedSource", returnsInvalidExpressionForRejectedSource},
         TestCase{"propagatesBootstrapEvaluationRuntimeErrors", propagatesBootstrapEvaluationRuntimeErrors},
         TestCase{"returnsSmalltalkErrorsWithTheirOriginalMessage", returnsSmalltalkErrorsWithTheirOriginalMessage},

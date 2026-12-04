@@ -47,6 +47,15 @@ std::optional<Oop> Heap::findClass(std::string_view name) const {
     return found == namedClasses_.end() ? std::nullopt : std::optional{found->second};
 }
 
+std::vector<Oop> Heap::namedClasses() const {
+    std::vector<Oop> classes;
+    classes.reserve(namedClasses_.size());
+    for (const auto& entry : namedClasses_) {
+        classes.push_back(entry.second);
+    }
+    return classes;
+}
+
 std::optional<Oop> Heap::findGlobalAssociation(std::string_view name) const {
     if (!specialObjects_ || specialObjects_->systemDictionary == Oop{}) {
         return std::nullopt;
@@ -494,22 +503,41 @@ void Heap::setClass(Oop object, Oop klass) {
     header(block(object)).klass = klass;
 }
 
-void Heap::installMethod(Oop klass, Oop selector, Oop method) {
+void Heap::installMethod(Oop klass, Oop selector, Oop method, std::string_view source) {
     // Resolve every handle before changing the method table. The selector is used by identity.
     static_cast<void>(fieldBlock(klass));
     static_cast<void>(block(selector));
     static_cast<void>(block(method, Format::compiledMethod));
-    methods_.insert_or_assign({klass.index_, selector.index_}, method);
+    methods_.insert_or_assign({klass.index_, selector.index_}, InstalledMethod{method, std::string{source}});
+}
+
+std::optional<Oop> Heap::lookupLocalMethod(Oop klass, Oop selector) const {
+    const auto entry = methods_.find({klass.index_, selector.index_});
+    return entry == methods_.end() ? std::nullopt : std::optional{entry->second.method};
 }
 
 std::optional<Oop> Heap::lookupMethod(Oop klass, Oop selector) const {
     for (auto current = klass; auto* storage = findBlock(current); current = header(storage).superclass) {
-        const auto entry = methods_.find({current.index_, selector.index_});
-        if (entry != methods_.end()) {
-            return entry->second;
+        if (const auto method = lookupLocalMethod(current, selector)) {
+            return method;
         }
     }
     return std::nullopt;
+}
+
+std::vector<Heap::LocalMethod> Heap::localMethods(Oop klass) const {
+    std::vector<LocalMethod> result;
+    for (auto entry = methods_.lower_bound({klass.index_, 0});
+         entry != methods_.end() && entry->first.first == klass.index_; ++entry) {
+        const auto selector = Oop{entry->first.second};
+        const auto& source = entry->second.source;
+        if (isSymbol(selector)) {
+            result.push_back({stringValue(selector), source.empty() ? std::nullopt
+                : std::optional{std::string_view{source}}});
+        }
+    }
+    std::ranges::sort(result, {}, &LocalMethod::selector);
+    return result;
 }
 
 std::span<Oop> Heap::fields(Oop object) {

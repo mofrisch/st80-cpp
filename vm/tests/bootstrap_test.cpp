@@ -3,9 +3,11 @@
 #include "interpreter_test_support.hpp"
 #include "test_runner.hpp"
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -111,6 +113,41 @@ void bootstrapsNamedClassHierarchy() {
     }
 }
 
+void protectsTheSmalltalkGlobalDuringBootstrap() {
+    Heap heap;
+    const auto namesake = heap.newClass("Smalltalk", {});
+    const auto objects = st80::bootstrap(heap);
+    const auto binding = heap.findGlobalAssociation("Smalltalk").value();
+    const auto dictionary = heap.fields(binding).back();
+    const auto ordinaryClassCount = std::ranges::count_if(heap.namedClasses(), [&](st80::Oop klass) {
+        return !heap.className(klass).ends_with(" class");
+    });
+
+    if (heap.findClass("Smalltalk") != namesake || heap.classOf(dictionary) != heap.findClass("SystemDictionary") ||
+        heap.indexedSize(dictionary) != static_cast<std::size_t>(ordinaryClassCount)) {
+        throw std::runtime_error("A registered namesake must neither replace nor duplicate the system dictionary binding");
+    }
+    const auto lookup = st80::compileBootstrapExpression(heap, objects, "Smalltalk at: #Smalltalk");
+    expectResult(heap, lookup, dictionary, "The Smalltalk global must remain self-referential");
+}
+
+void reportsTheKernelMethodWhenReloadFails() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto remove = st80::compileBootstrapExpression(heap, objects, "Smalltalk removeKey: #Smalltalk");
+    static_cast<void>(st80::executeMethod(heap, remove));
+
+    try {
+        static_cast<void>(st80::bootstrap(heap));
+    } catch (const std::runtime_error& error) {
+        if (std::string_view{error.what()}.starts_with("Class>>subclass: name instanceVariableNames: names\n")) {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Reloading the kernel without its Smalltalk binding must fail");
+}
+
 void inheritsClassSideMethodsThroughMetaclasses() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -149,6 +186,8 @@ int main(int argc, char* argv[]) {
         TestCase{"bootstrapsSmallIntegerYourself", bootstrapsSmallIntegerYourself},
         TestCase{"bootstrapsSmallIntegerPrimitiveMethods", bootstrapsSmallIntegerPrimitiveMethods},
         TestCase{"bootstrapsNamedClassHierarchy", bootstrapsNamedClassHierarchy},
+        TestCase{"protectsTheSmalltalkGlobalDuringBootstrap", protectsTheSmalltalkGlobalDuringBootstrap},
+        TestCase{"reportsTheKernelMethodWhenReloadFails", reportsTheKernelMethodWhenReloadFails},
         TestCase{"inheritsClassSideMethodsThroughMetaclasses", inheritsClassSideMethodsThroughMetaclasses},
         TestCase{"inheritsMagnitudeComparison", inheritsMagnitudeComparison},
     };

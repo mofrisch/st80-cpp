@@ -343,6 +343,93 @@ void rejectsMalformedContextBytecodes() {
     expectExecutionFailure(std::as_const(heap), invoke, primitiveFailed);
 }
 
+void rejectsBlockCopiesWithoutAnActiveContextAndCompleteBody() {
+    Heap heap;
+    static_cast<void>(st80::bootstrap(heap));
+    constexpr auto pushContext = static_cast<std::byte>(Opcode::pushActiveContext);
+    constexpr auto primitiveFailed = "Primitive failed";
+    const auto blockCopy = heap.findSymbol("blockCopy:").value();
+    const auto count = heap.smallIntegerConstant(0).value();
+    const auto context = heap.instantiate(heap.findClass("MethodContext").value(), 0).value();
+    const auto inactive = heap.newCompiledMethod({}, std::array{context, count, blockCopy}, sendOneAndReturn);
+    expectExecutionFailure(heap, inactive, primitiveFailed);
+    expectExecutionFailure(std::as_const(heap), inactive, primitiveFailed);
+
+    // The send has an active context but no argument for blockCopy:.
+    constexpr std::array noArgument{pushContext, sendUnaryAt(0), std::byte{0xA4}, std::byte{0x01},
+                                    static_cast<std::byte>(Opcode::returnBlockTop), returnTop};
+    expectFailure(heap, noArgument, primitiveFailed, std::array{blockCopy});
+    // The jump has an operand but there are no bytes left for its block body.
+    constexpr std::array noBody{pushContext, literalAt(1), sendOneAt(0), std::byte{0xA4}, std::byte{0x01}};
+    expectFailure(heap, noBody, primitiveFailed, std::array{blockCopy, count});
+}
+
+void rejectsInvalidBlockActivationRecords() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto block = st80::executeMethod(heap, st80::compileBootstrapExpression(heap, objects, "[42]"));
+    const auto value = heap.findSymbol("value").value();
+    const auto call = heap.newCompiledMethod({}, std::array{block, value}, sendUnaryAndReturn);
+    constexpr std::size_t argumentCountSlot = 3;
+    constexpr std::size_t startPcSlot = 4;
+    constexpr std::size_t homeSlot = 5;
+    constexpr std::size_t methodSlot = 3;
+    const auto blockFields = heap.fields(block);
+    const auto homeFields = heap.fields(blockFields[homeSlot]);
+
+    const auto expectInvalidField = [&](Oop& field, Oop invalid) {
+        const auto original = field;
+        field = invalid;
+        expectExecutionFailure(heap, call, "Primitive failed");
+        field = original;
+    };
+    expectInvalidField(blockFields[argumentCountSlot], objects.nilObject);
+    expectInvalidField(blockFields[startPcSlot], objects.nilObject);
+    expectInvalidField(blockFields[startPcSlot], heap.smallIntegerConstant(0).value());
+    const auto methodSize = heap.bytecodes(homeFields[methodSlot]).size();
+    expectInvalidField(blockFields[startPcSlot], heap.newSmallIntegerFromSize(methodSize + 1));
+    expectInvalidField(blockFields[homeSlot], Oop{});
+    expectInvalidField(blockFields[homeSlot], objects.nilObject);
+    expectInvalidField(homeFields[methodSlot], objects.nilObject);
+
+    const auto result = st80::executeMethod(heap, call);
+    if (heap.smallIntegerValue(result) != 42) {
+        throw std::runtime_error("A block must run after its original activation fields are restored");
+    }
+}
+
+void rejectsInvalidBlockValueSends() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto block = st80::executeMethod(heap, st80::compileBootstrapExpression(heap, objects, "[42]"));
+    const auto valueWithArguments = heap.findSymbol("valueWithArguments:").value();
+    expectFailure(heap, sendUnaryAndReturn, "Primitive failed", std::array{block, valueWithArguments});
+    expectFailure(heap, sendOneAndReturn, "Primitive failed",
+                  std::array{block, objects.nilObject, valueWithArguments});
+
+    const auto value = heap.findSymbol("value").value();
+    const auto blockClass = heap.classOf(block);
+    const auto blockPrimitive = heap.lookupMethod(blockClass, value).value();
+    const auto receiverClass = heap.newClass("OrdinaryReceiver", {}, objects.objectClass);
+    const auto receiver = heap.newInstance(receiverClass, 0);
+    heap.installMethod(receiverClass, value, blockPrimitive);
+    expectFailure(heap, sendUnaryAndReturn, "Primitive failed", std::array{receiver, value});
+}
+
+void clearsBlockActivationAfterRejectedReentry() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto block = st80::executeMethod(heap, st80::compileBootstrapExpression(
+        heap, objects, "| block | block := [ :retry | retry ifTrue: [ block value: false ]. 42 ]. block"));
+    const auto value = heap.findSymbol("value:").value();
+    expectFailure(heap, sendOneAndReturn, "Primitive failed", std::array{block, objects.trueObject, value});
+    const auto validCall = heap.newCompiledMethod({}, std::array{block, objects.falseObject, value}, sendOneAndReturn);
+    const auto result = st80::executeMethod(heap, validCall);
+    if (heap.smallIntegerValue(result) != 42) {
+        throw std::runtime_error("A failed reentrant send must release the block for later calls");
+    }
+}
+
 void initializesTemporariesToNilAndPopsStoredValue() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -991,6 +1078,10 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidLongJumps", rejectsInvalidLongJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
         TestCase{"rejectsMalformedContextBytecodes", rejectsMalformedContextBytecodes},
+        TestCase{"rejectsBlockCopiesWithoutAnActiveContextAndCompleteBody", rejectsBlockCopiesWithoutAnActiveContextAndCompleteBody},
+        TestCase{"rejectsInvalidBlockActivationRecords", rejectsInvalidBlockActivationRecords},
+        TestCase{"rejectsInvalidBlockValueSends", rejectsInvalidBlockValueSends},
+        TestCase{"clearsBlockActivationAfterRejectedReentry", clearsBlockActivationAfterRejectedReentry},
         TestCase{"initializesTemporariesToNilAndPopsStoredValue", initializesTemporariesToNilAndPopsStoredValue},
         TestCase{"rejectsInvalidTemporaryStores", rejectsInvalidTemporaryStores},
         TestCase{"storesExtendedTemporaryWithoutPopping", storesExtendedTemporaryWithoutPopping},

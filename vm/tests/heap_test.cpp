@@ -1,3 +1,4 @@
+#include "bootstrap.hpp"
 #include "heap.hpp"
 #include "heap_layout.hpp"
 #include "test_runner.hpp"
@@ -8,6 +9,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 using st80::Heap;
@@ -81,6 +83,48 @@ void registersClassesAndLooksUpInheritedMethods() {
     require(heap.lookupMethod(leaf, selector) == leafMethod && heap.lookupMethod(middle, selector) == rootMethod,
             "A subclass override must leave its superclass method intact");
     require(!heap.findClass("Missing") && !heap.lookupMethod(leaf, root), "Missing classes and methods stay absent");
+}
+
+void skipsEmptyGlobalDictionarySlots() {
+    Heap heap;
+    static_cast<void>(st80::bootstrap(heap));
+    const auto dictionary = heap.fields(heap.findGlobalAssociation("Smalltalk").value()).back();
+    const auto removed = heap.findGlobalAssociation("Object").value();
+    const auto retained = heap.findGlobalAssociation("String").value();
+    const auto slots = heap.fields(dictionary);
+    const auto entry = std::ranges::find(slots, removed);
+    require(entry != slots.end(), "The Object binding must be a slot in the system dictionary");
+    *entry = Oop{};
+
+    require(!heap.findGlobalAssociation("Object"), "An empty slot must not resolve its former binding");
+    require(heap.findGlobalAssociation("String") == retained, "An empty slot must not interrupt global lookup");
+}
+
+void enumeratesLocalMethodSource() {
+    Heap heap;
+    const auto root = heap.newClass("Root", {});
+    const auto child = heap.newClass("Child", {}, root);
+    const auto inherited = heap.internSymbol("inherited");
+    const auto zeta = heap.internSymbol("zeta");
+    const auto alpha = heap.internSymbol("alpha");
+    const auto bytecode = heap.newCompiledMethod({}, {}, {});
+    const auto unrecognizedSelector = heap.newInstance({}, 0);
+    std::string source{"zeta ^self"};
+    heap.installMethod(root, inherited, bytecode, "inherited ^nil");
+    heap.installMethod(child, zeta, bytecode, source);
+    heap.installMethod(child, alpha, bytecode);
+    heap.installMethod(child, unrecognizedSelector, bytecode);
+    source.clear();
+
+    require(std::ranges::equal(heap.namedClasses(), std::array{child, root}),
+            "The named class registry must include each registered class");
+    require(!heap.lookupLocalMethod(child, inherited) && heap.lookupMethod(child, inherited) == bytecode,
+            "Local lookup must exclude inherited methods");
+
+    const auto methods = heap.localMethods(child);
+    require(methods.size() == 2 && methods[0].selector == "alpha" && !methods[0].source &&
+            methods[1].selector == "zeta" && methods[1].source == "zeta ^self",
+            "Local methods must be sorted and preserve the original source when available");
 }
 
 void rejectsInvalidClassDefinitions() {
@@ -289,6 +333,8 @@ void storesCompiledMethodPayload() {
     const auto methodLiterals = heap.literals(method);
     const auto methodCode = heap.bytecodes(method);
     require(heap.classOf(method) == klass, "Method class reference was lost");
+    require(heap.isCompiledMethod(method) && !heap.isCompiledMethod(instance) && !heap.isCompiledMethod(Oop{}),
+            "Only compiled method handles must be recognized as methods");
     require(methodLiterals.size() == 2 && methodLiterals[0] == instance &&
             methodLiterals[1] == klass, "Method must own its literals");
     require(std::ranges::equal(methodCode,
@@ -501,6 +547,8 @@ int main(int argc, char* argv[]) {
         TestCase{"clearsClassReference", clearsClassReference},
         TestCase{"readsBooleanPayloads", readsBooleanPayloads},
         TestCase{"registersClassesAndLooksUpInheritedMethods", registersClassesAndLooksUpInheritedMethods},
+        TestCase{"skipsEmptyGlobalDictionarySlots", skipsEmptyGlobalDictionarySlots},
+        TestCase{"enumeratesLocalMethodSource", enumeratesLocalMethodSource},
         TestCase{"rejectsInvalidClassDefinitions", rejectsInvalidClassDefinitions},
         TestCase{"initializesInstanceFields", initializesInstanceFields},
         TestCase{"rejectsOversizedInstances", rejectsOversizedInstances},

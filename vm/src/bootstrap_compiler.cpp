@@ -169,17 +169,17 @@ void createMetaclass(Heap& heap, Oop klass, std::string_view name, Oop classClas
     heap.setClass(klass, metaclass);
 }
 
-Oop installOnClass(Heap& heap, Oop klass, Oop method, Oop selector) {
-    heap.installMethod(klass, selector, method);
+Oop installOnClass(Heap& heap, Oop klass, Oop method, Oop selector, std::string_view source) {
+    heap.installMethod(klass, selector, method, source);
     return selector;
 }
 
-BootstrapMethod installBootstrapMethod(Heap& heap, Oop method, Oop selector, Oop klass) {
+BootstrapMethod installBootstrapMethod(Heap& heap, Oop method, Oop selector, Oop klass, std::string_view source) {
     if (klass == Oop{}) {
         klass = heap.newInstance({}, 0);
     }
     const auto receiver = heap.newInstance(klass, 0);
-    return {receiver, installOnClass(heap, klass, method, selector)};
+    return {receiver, installOnClass(heap, klass, method, selector, source)};
 }
 
 } // namespace
@@ -309,6 +309,7 @@ Oop defineBootstrapSubclass(Heap& heap, Oop superclass, std::string_view name,
 BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                      std::string_view source) {
     constexpr auto invalidMethod = "Expected firstByteOf: with an argument and a byteAt: return";
+    const auto original = source;
     const auto klass = readMethodClass(heap, source);
     if (!consumePrefix(source, "firstByteOf:")) {
         throw BootstrapSourceError(invalidMethod);
@@ -332,7 +333,7 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
     const auto method = heap.newCompiledMethod({}, std::array{indexLiteral, objects.byteAtSelector},
                                                bytecodes);
 
-    const auto scanner = installBootstrapMethod(heap, method, heap.internSymbol("firstByteOf:"), klass);
+    const auto scanner = installBootstrapMethod(heap, method, heap.internSymbol("firstByteOf:"), klass, original);
     return {scanner.receiver, scanner.selector};
 }
 
@@ -486,9 +487,13 @@ unsigned readPrimitiveNumber(std::string_view& source) {
 }
 
 CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop owner,
-                                              std::string_view source, bool doIt = false) {
+                                              std::string_view source, bool doIt = false,
+                                              std::string_view expectedSelector = {}) {
     source = trimLeading(source);
     const auto [spelling, arguments] = doIt ? MethodPattern{} : readMethodPattern(source);
+    if (!expectedSelector.empty() && spelling != expectedSelector) {
+        throw BootstrapSourceError("Der Selektor der ausgewählten Methode muss gleich bleiben.");
+    }
     const auto argumentCount = arguments.size();
 
     std::vector<std::string_view> localNames;
@@ -1001,19 +1006,27 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
 
 BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                     std::string_view source) {
+    const auto original = source;
     const auto klass = readMethodClass(heap, source);
     const auto [method, selector] = compileBootstrapMethod(heap, objects, klass, source);
-    return installBootstrapMethod(heap, method, selector, klass);
+    return installBootstrapMethod(heap, method, selector, klass, original);
 }
 
 Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
-                        std::string_view source) {
+                        std::string_view source, std::string_view expectedSelector) {
+    const auto original = source;
     const auto declared = readMethodClass(heap, source);
     if (declared != Oop{} && declared != klass) {
         throw BootstrapSourceError("Method header names a different class");
     }
-    const auto [method, selector] = compileBootstrapMethod(heap, objects, klass, source);
-    return installOnClass(heap, klass, method, selector);
+    if (!expectedSelector.empty()) {
+        const auto existingSelector = heap.findSymbol(expectedSelector);
+        if (!existingSelector || !heap.lookupLocalMethod(klass, *existingSelector)) {
+            throw BootstrapSourceError("Die ausgewählte Methode ist auf dieser Seite nicht definiert.");
+        }
+    }
+    const auto [method, selector] = compileBootstrapMethod(heap, objects, klass, source, false, expectedSelector);
+    return installOnClass(heap, klass, method, selector, original);
 }
 
 void declareQualifiedBootstrapMethod(Heap& heap, std::string_view source) {
@@ -1024,12 +1037,13 @@ void declareQualifiedBootstrapMethod(Heap& heap, std::string_view source) {
 }
 
 Oop loadQualifiedBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
+    const auto original = source;
     const auto klass = readMethodClass(heap, source);
     if (klass == Oop{}) {
         throw BootstrapSourceError("Expected ClassName>> in method header");
     }
     const auto [method, selector] = compileBootstrapMethod(heap, objects, klass, source);
-    return installOnClass(heap, klass, method, selector);
+    return installOnClass(heap, klass, method, selector, original);
 }
 
 namespace {

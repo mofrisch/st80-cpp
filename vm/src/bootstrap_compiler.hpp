@@ -83,9 +83,10 @@ void loadBootstrapClasses(Heap& heap, std::string_view source,
 [[nodiscard]] BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                   std::string_view source);
 
-// Installs the method on an existing class and returns its selector.
+// Installs the method on an existing class and returns its selector. An expected selector
+// restricts installation to replacing that existing method on the same class.
 [[nodiscard]] Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
-                                      std::string_view source);
+                                      std::string_view source, std::string_view expectedSelector = {});
 
 // Installs a ClassName>>method or ClassName class>>method on the class named in the source.
 [[nodiscard]] Oop loadQualifiedBootstrapMethod(Heap& heap, const BootstrapObjects& objects,

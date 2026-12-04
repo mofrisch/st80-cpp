@@ -34,7 +34,7 @@ add_library(st80_vm
 target_include_directories(st80_vm PUBLIC src)
 target_include_directories(st80_vm PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-add_executable(st80 src/main.cpp)
+add_executable(st80 src/main.cpp src/workspace.cpp)
 target_link_libraries(st80 PRIVATE st80_vm)
 target_compile_definitions(st80 PRIVATE ST80_BOOTSTRAP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler")
 
@@ -45,7 +45,7 @@ if(BUILD_TESTING)
         "include([==[${CMAKE_CURRENT_SOURCE_DIR}/cmake/DiscoverVmTests.cmake]==])\n")
     foreach(suite IN ITEMS
         heap interpreter bootstrap bootstrap_compiler primitives
-        geometry_kernel storage_kernel numeric_kernel library_kernel)
+        geometry_kernel storage_kernel numeric_kernel library_kernel workspace)
         set(target st80_${suite}_test)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}_test.cpp")
         add_executable(${target} "${source}")
@@ -55,6 +55,9 @@ if(BUILD_TESTING)
         string(APPEND vm_test_registrations
             "discover_vm_tests(${suite} [==[${source}]==] [==[$<TARGET_FILE:${target}>]==])\n")
     endforeach()
+    target_sources(st80_workspace_test PRIVATE src/workspace.cpp)
+    target_compile_definitions(st80_workspace_test PRIVATE
+        ST80_INVALID_EXPRESSION_PRINT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/invalidExpressionPrintString.st")
     target_compile_definitions(st80_bootstrap_compiler_test PRIVATE
         ST80_SCANNER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/firstByteOf.st"
         ST80_SECOND_BYTE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/secondByteFrom.st"

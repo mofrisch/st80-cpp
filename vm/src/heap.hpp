@@ -77,6 +77,8 @@ public:
     [[nodiscard]] Oop newClass(std::string_view name, Oop klass, Oop superclass = {},
                                std::size_t fieldCount = 0);
     [[nodiscard]] std::optional<Oop> findClass(std::string_view name) const;
+    // Enumerates the native class registry, including metaclasses, in name order.
+    [[nodiscard]] std::vector<Oop> namedClasses() const;
     [[nodiscard]] std::optional<Oop> findGlobalAssociation(std::string_view name) const;
     [[nodiscard]] bool isClass(Oop object) const;
     [[nodiscard]] std::string_view className(Oop object) const;
@@ -140,9 +142,16 @@ public:
     void setClass(Oop object, Oop klass);
 
     // Replaces any method already installed for this class and selector.
-    void installMethod(Oop klass, Oop selector, Oop method);
+    void installMethod(Oop klass, Oop selector, Oop method, std::string_view source = {});
+    [[nodiscard]] std::optional<Oop> lookupLocalMethod(Oop klass, Oop selector) const;
     // Checks the receiver's class first, then searches its superclass chain.
     [[nodiscard]] std::optional<Oop> lookupMethod(Oop klass, Oop selector) const;
+    struct LocalMethod {
+        std::string_view selector;
+        std::optional<std::string_view> source;
+    };
+    // Lists local methods with Symbol selectors in selector order. Views last while their entries are installed.
+    [[nodiscard]] std::vector<LocalMethod> localMethods(Oop klass) const;
 
     [[nodiscard]] bool hasPointerFields(Oop object) const;
     // These views remain valid while the underlying block is live, even when the heap grows.
@@ -198,6 +207,11 @@ private:
 
     using NameTable = std::map<std::string, Oop, std::less<>>;
 
+    struct InstalledMethod {
+        Oop method;
+        std::string source;
+    };
+
     [[nodiscard]] std::unique_ptr<std::byte[]> allocate(Header metadata) const;
     [[nodiscard]] std::unique_ptr<std::byte[]> allocateString(Oop klass, std::string_view text,
                                                              Format format = Format::string) const;
@@ -221,7 +235,7 @@ private:
 
     // Each block has its own allocation, so growing the handle table leaves payloads in place.
     std::vector<std::unique_ptr<std::byte[]>> objects_;
-    std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
+    std::map<std::pair<std::size_t, std::size_t>, InstalledMethod> methods_;
     NameTable namedClasses_;
     NameTable internedSymbols_;
     std::map<std::size_t, ClassLayout> classLayouts_;

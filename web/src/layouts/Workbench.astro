@@ -1,0 +1,34 @@
+---
+import '../styles/workspace.css';
+
+interface Props {
+  tool: 'Workspace' | 'Class Browser';
+}
+
+const { tool } = Astro.props;
+---
+
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#13141e" />
+    <title>{tool} · st80</title>
+  </head>
+  <body>
+    <header class="app-bar">
+      <div class="shell app-bar-content">
+        <div class="app-brand">
+          <span class="app-icon" aria-hidden="true">st</span>
+          <span class="wordmark">st80</span>
+        </div>
+        <nav class="tool-nav" aria-label="Werkzeuge">
+          <a href="/" aria-current={tool === 'Workspace' ? 'page' : undefined}>Workspace</a>
+          <a href="/browser/" aria-current={tool === 'Class Browser' ? 'page' : undefined}>Class Browser</a>
+        </nav>
+      </div>
+    </header>
+    <slot />
+  </body>
+</html>

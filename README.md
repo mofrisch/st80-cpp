@@ -5,7 +5,7 @@ Projektgerüst für ein eigenständiges Smalltalk-System.
 - `vm/` enthält das C++23-Objektmodell und den Heap. Objekte haben einen Klassenverweis und werden über heap-lokale Handles (`Oop`) referenziert.
 - `smalltalk/kernel/` ist für die Klassenbibliothek in Smalltalk vorgesehen.
 - `smalltalk/compiler/` ist für den in Smalltalk geschriebenen Compiler vorgesehen. Er soll `CompiledMethod`-Objekte erzeugen, deren Bytecode im jeweiligen Objekt auf dem Heap liegt.
-- `web/` enthält das Gerüst für die Oberfläche mit Astro und TypeScript.
+- `web/` enthält den grafischen Smalltalk-Workspace und Class Browser mit Astro und TypeScript.
 
 ## Heap
 
@@ -25,11 +25,31 @@ cmake --build build/vm
 ctest --test-dir build/vm --output-on-failure
 ```
 
-## Astro lokal starten
+## Smalltalk-Workspace starten
 
 Die [Astro-Dokumentation](https://docs.astro.build/install-and-setup/) nennt die unterstützten Node.js-Versionen.
 
 ```sh
+cmake -S vm -B build/vm
+cmake --build build/vm
 npm --prefix web ci
 npm --prefix web run dev
+```
+
+Öffne [den Workspace](http://127.0.0.1:4321/). **Auswerten** oder
+**Strg/⌘ + Enter** führt die Auswahl aus. Ohne Auswahl wird der ganze Editor
+ausgewertet. Der Workspace behält Definitionen während der Sitzung im Speicher.
+Nach 30 Minuten ohne Auswertung oder einem Serverneustart beginnt die nächste
+Auswertung mit einem frischen Heap.
+
+Über **Class Browser** öffnest du die Klassen der laufenden VM. Wähle eine
+Klasse und ihre Instanz- oder Klassenseite, um die direkt definierten Methoden
+zu sehen. Änderungen am Methodentext lassen sich direkt kompilieren und gelten
+bis zum Ende der VM-Sitzung auch im Workspace desselben Tabs.
+
+Der lokale Astro-Server startet dafür `build/vm/st80`. Wenn die VM in einem
+anderen Ordner gebaut wurde, gib ihren Pfad über `ST80_VM` an.
+
+```sh
+node --test web/test/workspace.test.mjs
 ```

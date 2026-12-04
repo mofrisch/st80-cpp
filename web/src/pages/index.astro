@@ -1,18 +1,71 @@
 ---
-// Keep the browser tab and the visible placeholder heading in sync.
-const title: string = 'st80-cpp';
+import Workbench from '../layouts/Workbench.astro';
+
+const example = '| sum |\nsum := 2 + (3 * 4).\nsum';
 ---
 
-<!doctype html>
-<html lang="de">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
-  </head>
-  <body>
-    <main>
-      <h1>{title}</h1>
+<Workbench tool="Workspace">
+    <main class="shell">
+      <div class="workspace-heading">
+        <h1>Workspace</h1>
+        <p id="workspace-help">Markiere einen Ausdruck oder werte den gesamten Quelltext aus.</p>
+      </div>
+
+      <div class="workspace">
+        <section class="pane editor-pane" aria-labelledby="editor-title">
+          <div class="pane-toolbar">
+            <h2 id="editor-title"><span class="pane-icon" aria-hidden="true">&lt;/&gt;</span> Quelltext</h2>
+            <button type="button" class="button button-run" id="evaluate" aria-keyshortcuts="Control+Enter Meta+Enter">
+              <span class="play-icon" aria-hidden="true"></span>
+              <span id="evaluate-label">Auswerten</span>
+            </button>
+          </div>
+
+          <div class="editor">
+            <pre id="editor-gutter" class="editor-gutter" aria-hidden="true">1<br />2<br />3</pre>
+            <div class="editor-content">
+              <pre id="editor-highlight" class="editor-highlight" aria-hidden="true"></pre>
+              <textarea
+                id="source"
+                aria-labelledby="editor-title"
+                aria-describedby="workspace-help"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                wrap="off"
+              >{example}</textarea>
+            </div>
+          </div>
+          <div class="editor-footer">
+            <span class="shortcut" aria-hidden="true"><kbd id="modifier">Strg</kbd><kbd>Enter</kbd></span>
+            <span id="cursor-position">Zeile 1, Spalte 1</span>
+          </div>
+        </section>
+
+        <section class="pane result-pane" aria-labelledby="results-title">
+          <div class="pane-toolbar">
+            <h2 id="results-title"><span class="pane-icon result-icon" aria-hidden="true">↳</span> Ergebnisse</h2>
+            <button type="button" class="button button-clear" id="clear" disabled>Leeren</button>
+          </div>
+          <div class="result-content" id="result-content">
+            <div class="result-empty" id="result-empty">
+              <span class="empty-icon" aria-hidden="true">↳</span>
+              <p>Noch kein Ergebnis</p>
+            </div>
+            <ul id="results" class="results" aria-labelledby="results-title"></ul>
+          </div>
+          <p id="announce" class="visually-hidden" role="status" aria-atomic="true"></p>
+        </section>
+      </div>
     </main>
-  </body>
-</html>
+
+    <template id="result-template">
+      <li class="evaluation">
+        <span class="result-label" data-result-label></span>
+        <pre class="result-value" data-result-value></pre>
+        <pre class="result-source" aria-label="Ausgewerteter Quelltext" data-result-source></pre>
+      </li>
+    </template>
+
+    <script src="../scripts/workspace.ts"></script>
+</Workbench>
