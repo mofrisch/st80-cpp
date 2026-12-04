@@ -1,11 +1,9 @@
 runFrom: input
-    | buffer line value text lineFeed |
-    lineFeed := 10.
+    | prompt buffer line |
+    prompt := 'st80v0.1> '.
     [ true ] whileTrue: [
+        self writeString: prompt.
         buffer := ByteWriteBuffer new.
         line := buffer readLineFrom: input.
         (line == nil) ifTrue: [ ^line ].
-        value := line evaluate.
-        text := value printString.
-        self writeString: text.
-        self nextPutByte: lineFeed ]
+        self printResultOf: line ]

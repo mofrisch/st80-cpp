@@ -32,6 +32,7 @@ struct BootstrapObjects {
     Oop evaluateSelector;
     Oop printStringSelector;
     Oop writeStringSelector;
+    Oop printResultOfSelector;
 };
 
 // Installs the initial objects and methods. The returned handles belong to this heap.

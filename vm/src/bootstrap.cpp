@@ -141,6 +141,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .evaluateSelector = evaluateSelector,
         .printStringSelector = heap.newInstance({}, 0),
         .writeStringSelector = heap.newInstance({}, 0),
+        .printResultOfSelector = heap.newInstance({}, 0),
     };
 }
 

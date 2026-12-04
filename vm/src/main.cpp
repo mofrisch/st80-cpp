@@ -37,6 +37,7 @@ int main() try {
     static_cast<void>(loadMethod(objects.smallIntegerClass, "printOn.st"));
     static_cast<void>(loadMethod(objects.smallIntegerClass, "printString.st"));
     static_cast<void>(loadMethod(outputClass, "writeString.st"));
+    static_cast<void>(loadMethod(outputClass, "printResultOf.st"));
     const auto runFrom = loadMethod(outputClass, "runFrom.st");
 
     // The entry method sends runFrom: to standardOutput with standardInput as its argument.

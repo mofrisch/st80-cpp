@@ -64,6 +64,37 @@ void compilesBootstrapIntegerLiteral() {
     expectResult(heap, method, literals[0], "The bare integer expression must return literal 0");
 }
 
+void compilesBootstrapMethodStringLiterals() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{"text ^''", ""},
+        std::pair{"text ^'a''b. ] '", "a'b. ] "},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto [receiver, selector] = st80::loadBootstrapMethod(heap, objects, source);
+        const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+        const auto result = st80::executeMethod(heap, caller);
+        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != expected) {
+            throw std::runtime_error("Expected the String literal to preserve its contents");
+        }
+    }
+}
+
+void rejectsUnterminatedBootstrapStringLiteral() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    try {
+        static_cast<void>(st80::loadBootstrapMethod(heap, objects, "text ^'unterminated''"));
+    } catch (const std::runtime_error& error) {
+        if (std::string_view{error.what()} == "Unterminated String literal") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected the unterminated String literal to be rejected");
+}
+
 void compilesSmallIntegerAddition() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -492,15 +523,18 @@ void runsSmalltalkReplUntilEof() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     loadReplMethods(heap, objects);
+    static_cast<void>(st80::loadBootstrapMethod(
+        heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_PRINT_RESULT_SOURCE_PATH)));
     const auto runFrom = st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_RUN_SOURCE_PATH));
     const auto caller = heap.newCompiledMethod(
         {}, std::array{objects.standardOutput, objects.standardInput, runFrom}, sendOneAndReturn);
 
     constexpr std::array cases{
-        std::pair{"1 + 2\n2 + 3", "3\n5\n"},
-        std::pair{"42+1\n", "43\n"},
-        std::pair{"", ""},
+        std::pair{"1 + 2\n2 + 3", "st80v0.1> 3\nst80v0.1> 5\nst80v0.1> "},
+        std::pair{"42+1\n", "st80v0.1> 43\nst80v0.1> "},
+        std::pair{"\n\n42+1\n", "st80v0.1> st80v0.1> st80v0.1> 43\nst80v0.1> "},
+        std::pair{"", "st80v0.1> "},
     };
     for (const auto& [source, expected] : cases) {
         std::istringstream stream{source};
@@ -510,7 +544,7 @@ void runsSmalltalkReplUntilEof() {
             throw std::runtime_error("Smalltalk runFrom: must return the bootstrap nil at EOF");
         }
         if (output.str() != expected) {
-            throw std::runtime_error("Smalltalk runFrom: must print each result, including the final unterminated line");
+            throw std::runtime_error("Smalltalk runFrom: must print a prompt before each read and a result for each expression");
         }
     }
 }
@@ -820,6 +854,8 @@ int main(int argc, char* argv[]) {
     constexpr std::array cases{
         TestCase{"compilesSmallIntegerYourself", compilesSmallIntegerYourself},
         TestCase{"compilesBootstrapIntegerLiteral", compilesBootstrapIntegerLiteral},
+        TestCase{"compilesBootstrapMethodStringLiterals", compilesBootstrapMethodStringLiterals},
+        TestCase{"rejectsUnterminatedBootstrapStringLiteral", rejectsUnterminatedBootstrapStringLiteral},
         TestCase{"compilesSmallIntegerAddition", compilesSmallIntegerAddition},
         TestCase{"compilesIfTrueWithTrueReceiver", compilesIfTrueWithTrueReceiver},
         TestCase{"compilesIfTrueWithFalseReceiver", compilesIfTrueWithFalseReceiver},
