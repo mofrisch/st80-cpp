@@ -8,7 +8,20 @@
 namespace st80 {
 
 BootstrapObjects bootstrap(Heap& heap) {
-    const auto smallIntegerClass = heap.newInstance({}, 0);
+    if (!heap.specialObjects_) {
+        const auto smallIntegerClass = heap.newInstance({}, 0);
+        const auto undefinedObjectClass = heap.newInstance({}, 0);
+        const auto trueClass = heap.newInstance({}, 0);
+        const auto falseClass = heap.newInstance({}, 0);
+        heap.specialObjects_ = Heap::SpecialObjects{
+            .smallIntegerClass = smallIntegerClass,
+            .nilObject = heap.newInstance(undefinedObjectClass, 0),
+            .trueObject = heap.newBoolean(trueClass, true),
+            .falseObject = heap.newBoolean(falseClass, false),
+        };
+    }
+    const auto [smallIntegerClass, nilObject, trueObject, falseObject] = *heap.specialObjects_;
+
     const auto yourselfSelector = heap.newInstance({}, 0);
     const auto additionSelector = heap.newInstance({}, 0);
 
@@ -29,18 +42,6 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::smallIntegerEqual));
     heap.installMethod(smallIntegerClass, equalitySelector, equalityMethod);
 
-    if (!heap.specialObjects_) {
-        const auto undefinedObjectClass = heap.newInstance({}, 0);
-        const auto trueClass = heap.newInstance({}, 0);
-        const auto falseClass = heap.newInstance({}, 0);
-        heap.specialObjects_ = Heap::SpecialObjects{
-            .nilObject = heap.newInstance(undefinedObjectClass, 0),
-            .trueObject = heap.newBoolean(trueClass, true),
-            .falseObject = heap.newBoolean(falseClass, false),
-        };
-    }
-    const auto [nilObject, trueObject, falseObject] = *heap.specialObjects_;
-
     const auto identitySelector = heap.newInstance({}, 0);
     const auto identityMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
@@ -60,6 +61,10 @@ BootstrapObjects bootstrap(Heap& heap) {
     const auto byteAtMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::stringByteAt));
     heap.installMethod(stringClass, byteAtSelector, byteAtMethod);
+
+    const auto sizeSelector = heap.newInstance({}, 0);
+    const auto sizeMethod = heap.newCompiledMethod({}, {}, {}, std::to_underlying(Primitive::size));
+    heap.installMethod(stringClass, sizeSelector, sizeMethod);
 
     const auto byteWriteBufferClass = heap.newInstance({}, 0);
     const auto nextPutByteSelector = heap.newInstance({}, 0);
@@ -95,6 +100,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .nextPutByteSelector = nextPutByteSelector,
         .contentsSelector = contentsSelector,
         .standardOutput = standardOutput,
+        .sizeSelector = sizeSelector,
     };
 }
 

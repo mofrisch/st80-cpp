@@ -44,6 +44,8 @@ public:
     [[nodiscard]] Oop nilObject() const noexcept;
 
     [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
+    // Checks that the size fits a SmallInteger and uses the heap's bootstrap class.
+    [[nodiscard]] Oop newSmallIntegerFromSize(std::size_t value);
     [[nodiscard]] bool isSmallInteger(Oop object) const;
     [[nodiscard]] std::int64_t smallIntegerValue(Oop object) const;
 
@@ -86,6 +88,7 @@ private:
     enum class Format { instance, compiledMethod, smallInteger, string, boolean, byteWriteBuffer };
 
     struct SpecialObjects {
+        Oop smallIntegerClass;
         Oop nilObject;
         Oop trueObject;
         Oop falseObject;

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -104,6 +105,23 @@ void storesSmallIntegerWithClass() {
 
     require(heap.smallIntegerValue(integer) == 42, "SmallInteger must store the value 42");
     require(heap.classOf(integer) == smallIntegerClass, "SmallInteger class reference was lost");
+}
+
+void checksSmallIntegerSizeLimits() {
+    Heap heap;
+    constexpr auto maximumSize = std::numeric_limits<std::size_t>::max();
+    constexpr auto maximumInteger = std::numeric_limits<std::int64_t>::max();
+    constexpr auto maximum = std::min<std::uintmax_t>(maximumSize, maximumInteger);
+    const auto integer = heap.newSmallIntegerFromSize(static_cast<std::size_t>(maximum));
+
+    require(heap.smallIntegerValue(integer) == static_cast<std::int64_t>(maximum),
+            "The largest representable size must retain its value");
+    require(heap.classOf(integer) == Oop{}, "Before bootstrap an integer can have an empty class handle");
+    if constexpr (std::numeric_limits<std::size_t>::digits > std::numeric_limits<std::int64_t>::digits) {
+        requireThrows<std::overflow_error>([&] {
+            static_cast<void>(heap.newSmallIntegerFromSize(static_cast<std::size_t>(maximum + 1)));
+        }, "A size beyond the SmallInteger range must be rejected");
+    }
 }
 
 void recognizesSmallIntegerFormat() {
@@ -250,6 +268,7 @@ int main(int argc, char* argv[]) {
         TestCase{"checksHeapObjectSizeLimits", checksHeapObjectSizeLimits},
         TestCase{"rejectsInvalidObjectHandles", rejectsInvalidObjectHandles},
         TestCase{"storesSmallIntegerWithClass", storesSmallIntegerWithClass},
+        TestCase{"checksSmallIntegerSizeLimits", checksSmallIntegerSizeLimits},
         TestCase{"recognizesSmallIntegerFormat", recognizesSmallIntegerFormat},
         TestCase{"copiesStringPayloadAndKeepsClass", copiesStringPayloadAndKeepsClass},
         TestCase{"storesLengthDelimitedStrings", storesLengthDelimitedStrings},

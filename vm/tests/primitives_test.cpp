@@ -371,6 +371,49 @@ void rejectsUnavailableTerminalOutput() {
     }, "nextPutByte: failed to write to the output stream");
 }
 
+void returnsStringSizeAsSmallInteger() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto size = heap.lookupMethod(objects.stringClass, objects.sizeSelector);
+    if (!size || heap.primitiveNumber(*size) != 62) {
+        throw std::runtime_error("String size must use Blue Book primitive 62");
+    }
+    const auto again = st80::bootstrap(heap);
+    if (again.smallIntegerClass != objects.smallIntegerClass) {
+        throw std::runtime_error("Repeated bootstrap must preserve the heap's SmallInteger class");
+    }
+    constexpr std::array cases{
+        std::pair{std::string_view{}, 0},
+        std::pair{std::string_view{"abc"}, 3},
+        std::pair{std::string_view{"a\0b", 3}, 3},
+    };
+    for (const auto& [text, expected] : cases) {
+        const auto string = heap.newString(objects.stringClass, text);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{string, objects.sizeSelector}, sendUnaryAndReturn);
+        const auto result = st80::executeMethod(heap, caller);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("String size must return its byte count as a bootstrapped SmallInteger");
+        }
+    }
+}
+
+void rejectsInvalidStringSizeInvocation() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto string = heap.newString(objects.stringClass, "abc");
+    constexpr auto size = st80::Primitive::size;
+    if (st80::tryPrimitive(heap, &heap, size, string, std::array{objects.nilObject}) ||
+        st80::tryPrimitive(heap, &heap, size, objects.nilObject, {})) {
+        throw std::runtime_error("String size must decline extra arguments and non-String receivers");
+    }
+
+    const auto caller = heap.newCompiledMethod({}, std::array{string, objects.sizeSelector}, sendUnaryAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), caller));
+    }, "String size requires a mutable heap");
+}
+
 void readsUnsignedStringBytes() {
     Heap heap;
     const auto integerClass = heap.newInstance({}, 0);
@@ -540,6 +583,8 @@ int main(int argc, char* argv[]) {
         TestCase{"writesBytesToStandardOutput", writesBytesToStandardOutput},
         TestCase{"rejectsInvalidTerminalWriteOperands", rejectsInvalidTerminalWriteOperands},
         TestCase{"rejectsUnavailableTerminalOutput", rejectsUnavailableTerminalOutput},
+        TestCase{"returnsStringSizeAsSmallInteger", returnsStringSizeAsSmallInteger},
+        TestCase{"rejectsInvalidStringSizeInvocation", rejectsInvalidStringSizeInvocation},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
         TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},

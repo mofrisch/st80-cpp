@@ -21,6 +21,7 @@ struct BootstrapObjects {
     Oop nextPutByteSelector;
     Oop contentsSelector;
     Oop standardOutput;
+    Oop sizeSelector;
 };
 
 // Installs the initial objects and methods. The returned handles belong to this heap.

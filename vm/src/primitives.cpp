@@ -63,6 +63,14 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         const auto right = heap.smallIntegerValue(arguments.front());
         return heap.booleanObject(left == right);
     }
+    case Primitive::size:
+        if (!arguments.empty() || !heap.isString(receiver)) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("String size requires a mutable heap");
+        }
+        return allocationHeap->newSmallIntegerFromSize(heap.stringValue(receiver).size());
     case Primitive::nextByte: {
         if (!arguments.empty()) {
             return std::nullopt;

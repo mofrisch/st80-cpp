@@ -61,6 +61,14 @@ Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
     return Oop(objects_.size());
 }
 
+Oop Heap::newSmallIntegerFromSize(std::size_t value) {
+    if (!std::in_range<std::int64_t>(value)) {
+        throw std::overflow_error("Size exceeds SmallInteger range");
+    }
+    const auto klass = specialObjects_ ? specialObjects_->smallIntegerClass : Oop{};
+    return newSmallInteger(klass, static_cast<std::int64_t>(value));
+}
+
 bool Heap::isSmallInteger(Oop object) const {
     return object != Oop{} && header(block(object)).format == Format::smallInteger;
 }
