@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(CMAKE_CXX_EXTENSIONS NO)
 
 # Build the VM once so the executable and tests link against the same implementation.
-add_library(st80_vm src/bootstrap.cpp src/heap.cpp src/interpreter.cpp)
+add_library(st80_vm src/bootstrap.cpp src/bootstrap_compiler.cpp src/heap.cpp src/interpreter.cpp)
 target_include_directories(st80_vm PUBLIC src)
 
 add_executable(st80 src/main.cpp)
@@ -57,6 +57,9 @@ if(BUILD_TESTING)
         rejectsInvalidSends
         yourselfReturnsEachReceiver
         bootstrapsSmallIntegerYourself
+        compilesSmallIntegerYourself
+        compilesBootstrapIntegerLiteral
+        rejectsInvalidBootstrapExpressions
         valueReturnsEachReceiversFirstField
         rejectsInvalidFieldAccess
         passesArgumentToBytecode

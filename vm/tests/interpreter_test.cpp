@@ -1,11 +1,14 @@
 #include "bootstrap.hpp"
+#include "bootstrap_compiler.hpp"
 #include "interpreter.hpp"
 #include "test_runner.hpp"
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -139,6 +142,57 @@ void bootstrapsSmallIntegerYourself() {
     expectResult(heap, caller, integer, "42 yourself must return the original Oop");
 }
 
+void compilesSmallIntegerYourself() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto method = st80::compileBootstrapExpression(heap, objects, "42 yourself");
+    const auto literals = heap.literals(method);
+
+    if (!std::ranges::equal(heap.bytecodes(method), sendUnaryAndReturn)) {
+        throw std::runtime_error("Expected bytecode for a unary send to the integer literal");
+    }
+    if (literals.size() != 2 || heap.smallIntegerValue(literals[0]) != 42 ||
+        literals[1] != objects.yourselfSelector) {
+        throw std::runtime_error("Expected 42 and the bootstrap yourself selector as literals");
+    }
+    expectResult(heap, method, literals[0], "Compiled 42 yourself must return literal 0 by identity");
+}
+
+void compilesBootstrapIntegerLiteral() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto method = st80::compileBootstrapExpression(heap, objects, " \t-42 \r\n");
+    const auto literals = heap.literals(method);
+
+    if (!std::ranges::equal(heap.bytecodes(method), returnLiteral) || literals.size() != 1 ||
+        heap.smallIntegerValue(literals[0]) != -42) {
+        throw std::runtime_error("Expected a method that returns the signed integer literal");
+    }
+    expectResult(heap, method, literals[0], "The bare integer expression must return literal 0");
+}
+
+void rejectsInvalidBootstrapExpressions() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array invalidExpressions{
+        std::pair{"yourself", "Expected a decimal SmallInteger literal"},
+        std::pair{"9223372036854775808", "SmallInteger literal out of range"},
+        std::pair{"42 yourself yourself", "Expected yourself after the SmallInteger literal"},
+    };
+
+    for (const auto& [source, expectedError] : invalidExpressions) {
+        try {
+            static_cast<void>(st80::compileBootstrapExpression(heap, objects, source));
+        } catch (const std::runtime_error& error) {
+            if (std::string_view{error.what()} == expectedError) {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected compilation to fail for " + std::string{source});
+    }
+}
+
 void valueReturnsEachReceiversFirstField() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
@@ -265,6 +319,9 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
         TestCase{"bootstrapsSmallIntegerYourself", bootstrapsSmallIntegerYourself},
+        TestCase{"compilesSmallIntegerYourself", compilesSmallIntegerYourself},
+        TestCase{"compilesBootstrapIntegerLiteral", compilesBootstrapIntegerLiteral},
+        TestCase{"rejectsInvalidBootstrapExpressions", rejectsInvalidBootstrapExpressions},
         TestCase{"valueReturnsEachReceiversFirstField", valueReturnsEachReceiversFirstField},
         TestCase{"rejectsInvalidFieldAccess", rejectsInvalidFieldAccess},
         TestCase{"passesArgumentToBytecode", passesArgumentToBytecode},
