@@ -12,6 +12,11 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
                                Oop receiver, std::span<const Oop> arguments,
                                const TerminalInput* input) {
     switch (primitive) {
+    case Primitive::objectIdentity:
+        if (arguments.size() == 1) {
+            return heap.booleanObject(receiver == arguments.front());
+        }
+        return std::nullopt;
     case Primitive::objectClass:
         if (arguments.empty()) {
             return heap.classOf(receiver);

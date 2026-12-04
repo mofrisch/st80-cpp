@@ -19,6 +19,7 @@ namespace {
 using st80::Heap;
 using st80::test::expectResult;
 using st80::test::returnLiteral;
+using st80::test::sendOneAndReturn;
 using st80::test::sendUnaryAndReturn;
 
 void returnsClassFromPrimitive() {
@@ -35,6 +36,44 @@ void returnsClassFromPrimitive() {
     const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
 
     expectResult(heap, caller, klass, "The class primitive must return the receiver's class");
+}
+
+void comparesObjectIdentityOnReadOnlyHeap() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto other = heap.newInstance(klass, 0);
+    const auto fallbackResult = heap.newInstance({}, 0);
+    const auto method = heap.newCompiledMethod({}, std::array{fallbackResult}, returnLiteral, 110);
+    heap.installMethod(klass, objects.identitySelector, method);
+
+    const auto identical = heap.newCompiledMethod(
+        {}, std::array{receiver, receiver, objects.identitySelector}, sendOneAndReturn);
+    const auto distinct = heap.newCompiledMethod(
+        {}, std::array{receiver, other, objects.identitySelector}, sendOneAndReturn);
+
+    const auto again = st80::bootstrap(heap);
+    if (again.trueObject != objects.trueObject || again.falseObject != objects.falseObject) {
+        throw std::runtime_error("Repeated bootstrap must preserve the heap's Boolean objects");
+    }
+    expectResult(heap, identical, objects.trueObject, "Identity must return true for the same object");
+    expectResult(heap, distinct, objects.falseObject, "Identity must return false for distinct instances");
+}
+
+void declinesObjectIdentityWithoutBooleansOrWithWrongArity() {
+    Heap heap;
+    const auto receiver = heap.newInstance({}, 0);
+    constexpr auto identity = st80::Primitive::objectIdentity;
+    if (st80::tryPrimitive(heap, nullptr, identity, receiver, std::array{receiver})) {
+        throw std::runtime_error("Identity must decline when the heap has no canonical Booleans");
+    }
+
+    static_cast<void>(st80::bootstrap(heap));
+    if (st80::tryPrimitive(heap, nullptr, identity, receiver, {}) ||
+        st80::tryPrimitive(heap, nullptr, identity, receiver, std::array{receiver, receiver})) {
+        throw std::runtime_error("Identity must decline an incorrect argument count");
+    }
 }
 
 void rejectsSmallIntegerAdditionOverflow() {
@@ -153,6 +192,27 @@ void readsBytesAndReturnsNilAtEndOfInput() {
     const auto end = st80::executeMethod(heap, caller, terminalInput);
     if (objects.nilObject == st80::Oop{} || end != objects.nilObject) {
         throw std::runtime_error("nextByte must return the bootstrap nil object at end of input");
+    }
+}
+
+void detectsEndOfInputByNilIdentity() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    // Send nextByte to standardInput, then send == with nil as its argument.
+    constexpr std::array code{
+        std::byte{0x20}, std::byte{0xD1}, std::byte{0x22}, std::byte{0xE3}, std::byte{0x7C},
+    };
+    const auto caller = heap.newCompiledMethod({},
+        std::array{objects.standardInput, objects.nextByteSelector, objects.nilObject,
+                   objects.identitySelector}, code);
+    std::istringstream input{"x"};
+    const st80::TerminalInput terminalInput{input, objects.smallIntegerClass, objects.nilObject};
+
+    if (st80::executeMethod(heap, caller, terminalInput) != objects.falseObject) {
+        throw std::runtime_error("nextByte == nil must return the canonical false for an input byte");
+    }
+    if (st80::executeMethod(heap, caller, terminalInput) != objects.trueObject) {
+        throw std::runtime_error("nextByte == nil must return the canonical true at end of input");
     }
 }
 
@@ -280,12 +340,16 @@ int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
+        TestCase{"comparesObjectIdentityOnReadOnlyHeap", comparesObjectIdentityOnReadOnlyHeap},
+        TestCase{"declinesObjectIdentityWithoutBooleansOrWithWrongArity",
+                 declinesObjectIdentityWithoutBooleansOrWithWrongArity},
         TestCase{"rejectsSmallIntegerAdditionOverflow", rejectsSmallIntegerAdditionOverflow},
         TestCase{"declinesSmallIntegerAdditionForInvalidOperands",
                  declinesSmallIntegerAdditionForInvalidOperands},
         TestCase{"rejectsSmallIntegerAdditionOnReadOnlyHeap", rejectsSmallIntegerAdditionOnReadOnlyHeap},
         TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
         TestCase{"readsBytesAndReturnsNilAtEndOfInput", readsBytesAndReturnsNilAtEndOfInput},
+        TestCase{"detectsEndOfInputByNilIdentity", detectsEndOfInputByNilIdentity},
         TestCase{"rejectsNextByteOnFailedInput", rejectsNextByteOnFailedInput},
         TestCase{"rejectsInvalidNextByteInvocation", rejectsInvalidNextByteInvocation},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},

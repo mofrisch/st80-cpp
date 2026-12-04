@@ -13,6 +13,7 @@
 namespace st80 {
 
 class Heap;
+struct BootstrapObjects;
 
 // An Oop is a one-based index into its owning heap. Zero is the empty handle.
 class Oop {
@@ -37,6 +38,8 @@ public:
 
     [[nodiscard]] Oop newBoolean(Oop klass, bool value);
     [[nodiscard]] std::optional<bool> asBoolean(Oop object) const;
+    // Returns the canonical Boolean installed by the bootstrap, if present.
+    [[nodiscard]] std::optional<Oop> booleanObject(bool value) const noexcept;
 
     [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
     [[nodiscard]] bool isSmallInteger(Oop object) const;
@@ -68,7 +71,14 @@ public:
     [[nodiscard]] std::span<const std::byte> bytecodes(Oop method) const;
 
 private:
+    friend BootstrapObjects bootstrap(Heap& heap);
+
     enum class Format { instance, compiledMethod, smallInteger, string, boolean };
+
+    struct BooleanObjects {
+        Oop trueObject;
+        Oop falseObject;
+    };
 
     // Every block starts with this header, followed by Oop slots and then a byte payload.
     // Slots hold instance fields or method literals. Align the header for the slots that follow.
@@ -92,6 +102,7 @@ private:
     // Each block has its own allocation, so growing the handle table leaves payloads in place.
     std::vector<std::unique_ptr<std::byte[]>> objects_;
     std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
+    std::optional<BooleanObjects> booleanObjects_;
 };
 
 } // namespace st80

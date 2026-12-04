@@ -32,6 +32,13 @@ std::optional<bool> Heap::asBoolean(Oop object) const {
     return bytePayload(storage).front() != std::byte{0};
 }
 
+std::optional<Oop> Heap::booleanObject(bool value) const noexcept {
+    if (!booleanObjects_) {
+        return std::nullopt;
+    }
+    return value ? booleanObjects_->trueObject : booleanObjects_->falseObject;
+}
+
 Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
     auto storage = allocate({klass, Format::smallInteger, 0, 0, sizeof(value)});
     std::memcpy(bytePayload(storage.get()).data(), &value, sizeof(value));

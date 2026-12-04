@@ -26,10 +26,23 @@ BootstrapObjects bootstrap(Heap& heap) {
 
     const auto undefinedObjectClass = heap.newInstance({}, 0);
     const auto nilObject = heap.newInstance(undefinedObjectClass, 0);
-    const auto trueClass = heap.newInstance({}, 0);
-    const auto falseClass = heap.newInstance({}, 0);
-    const auto trueObject = heap.newBoolean(trueClass, true);
-    const auto falseObject = heap.newBoolean(falseClass, false);
+    if (!heap.booleanObjects_) {
+        const auto trueClass = heap.newInstance({}, 0);
+        const auto falseClass = heap.newInstance({}, 0);
+        heap.booleanObjects_ = Heap::BooleanObjects{
+            .trueObject = heap.newBoolean(trueClass, true),
+            .falseObject = heap.newBoolean(falseClass, false),
+        };
+    }
+    const auto [trueObject, falseObject] = *heap.booleanObjects_;
+
+    const auto identitySelector = heap.newInstance({}, 0);
+    const auto identityMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
+    // Byte reads return a SmallInteger or nil. Lookup checks their classes directly.
+    heap.installMethod(smallIntegerClass, identitySelector, identityMethod);
+    heap.installMethod(undefinedObjectClass, identitySelector, identityMethod);
+
     const auto terminalInputClass = heap.newInstance({}, 0);
     const auto standardInput = heap.newInstance(terminalInputClass, 0);
     const auto nextByteSelector = heap.newInstance({}, 0);
@@ -54,6 +67,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .nextByteSelector = nextByteSelector,
         .stringClass = stringClass,
         .byteAtSelector = byteAtSelector,
+        .identitySelector = identitySelector,
     };
 }
 
