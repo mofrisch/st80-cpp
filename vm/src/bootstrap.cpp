@@ -61,6 +61,17 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::stringByteAt));
     heap.installMethod(stringClass, byteAtSelector, byteAtMethod);
 
+    const auto byteWriteBufferClass = heap.newInstance({}, 0);
+    const auto nextPutByteSelector = heap.newInstance({}, 0);
+    const auto nextPutByteMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::byteWriteBufferNextPutByte));
+    heap.installMethod(byteWriteBufferClass, nextPutByteSelector, nextPutByteMethod);
+
+    const auto contentsSelector = heap.newInstance({}, 0);
+    const auto contentsMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::byteWriteBufferContents));
+    heap.installMethod(byteWriteBufferClass, contentsSelector, contentsMethod);
+
     return {
         .smallIntegerClass = smallIntegerClass,
         .yourselfSelector = yourselfSelector,
@@ -74,6 +85,9 @@ BootstrapObjects bootstrap(Heap& heap) {
         .byteAtSelector = byteAtSelector,
         .identitySelector = identitySelector,
         .equalitySelector = equalitySelector,
+        .byteWriteBufferClass = byteWriteBufferClass,
+        .nextPutByteSelector = nextPutByteSelector,
+        .contentsSelector = contentsSelector,
     };
 }
 

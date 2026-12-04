@@ -88,6 +88,30 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         const auto byte = static_cast<unsigned char>(bytes[static_cast<std::size_t>(index - 1)]);
         return allocationHeap->newSmallInteger(heap.classOf(arguments.front()), byte);
     }
+    case Primitive::byteWriteBufferNextPutByte: {
+        if (arguments.size() != 1 || !heap.isByteWriteBuffer(receiver) ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("nextPutByte: requires a mutable heap");
+        }
+
+        const auto byte = heap.smallIntegerValue(arguments.front());
+        if (byte < 0 || byte > 255) {
+            throw std::out_of_range("nextPutByte: requires a byte from 0 to 255");
+        }
+        allocationHeap->appendByte(receiver, static_cast<std::byte>(byte));
+        return arguments.front();
+    }
+    case Primitive::byteWriteBufferContents:
+        if (!arguments.empty() || !heap.isByteWriteBuffer(receiver)) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("ByteWriteBuffer contents requires a mutable heap");
+        }
+        return allocationHeap->byteWriteBufferContents(receiver);
     case Primitive::none:
     default:
         return std::nullopt;

@@ -73,6 +73,33 @@ std::string_view Heap::stringValue(Oop object) const {
     return {reinterpret_cast<const char*>(payload.data()), payload.size()};
 }
 
+Oop Heap::newByteWriteBuffer(Oop klass, Oop stringClass) {
+    if (stringClass != Oop{}) {
+        static_cast<void>(block(stringClass));
+    }
+    auto storage = allocate({klass, Format::byteWriteBuffer, 0, 1, 0});
+    // The slot identifies the String class to use when copying out the contents.
+    slots(storage.get()).front() = stringClass;
+    objects_.push_back(std::move(storage));
+    return Oop(objects_.size());
+}
+
+bool Heap::isByteWriteBuffer(Oop object) const {
+    return object != Oop{} && header(block(object)).format == Format::byteWriteBuffer;
+}
+
+void Heap::appendByte(Oop buffer, std::byte byte) {
+    static_cast<void>(block(buffer, Format::byteWriteBuffer));
+    byteBuffers_[buffer.index_].push_back(static_cast<char>(byte));
+}
+
+Oop Heap::byteWriteBufferContents(Oop buffer) {
+    const auto stringClass = slots(block(buffer, Format::byteWriteBuffer)).front();
+    const auto entry = byteBuffers_.find(buffer.index_);
+    const auto bytes = entry == byteBuffers_.end() ? std::string_view{} : std::string_view{entry->second};
+    return newString(stringClass, bytes);
+}
+
 Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
     std::span<const std::byte> bytecodes, unsigned int primitiveNumber) {
     auto storage = allocate(

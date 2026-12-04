@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -50,6 +51,11 @@ public:
     // The returned view refers to the heap's own copy and remains valid until heap destruction.
     [[nodiscard]] std::string_view stringValue(Oop object) const;
 
+    [[nodiscard]] Oop newByteWriteBuffer(Oop klass, Oop stringClass);
+    [[nodiscard]] bool isByteWriteBuffer(Oop object) const;
+    void appendByte(Oop buffer, std::byte byte);
+    [[nodiscard]] Oop byteWriteBufferContents(Oop buffer);
+
     // Copies the payload into the heap. Primitive number 0 denotes a bytecode-only method.
     [[nodiscard]] Oop newCompiledMethod(Oop klass, std::span<const Oop> literals,
         std::span<const std::byte> bytecodes, unsigned int primitiveNumber = 0);
@@ -73,7 +79,7 @@ public:
 private:
     friend BootstrapObjects bootstrap(Heap& heap);
 
-    enum class Format { instance, compiledMethod, smallInteger, string, boolean };
+    enum class Format { instance, compiledMethod, smallInteger, string, boolean, byteWriteBuffer };
 
     struct BooleanObjects {
         Oop trueObject;
@@ -81,7 +87,8 @@ private:
     };
 
     // Every block starts with this header, followed by Oop slots and then a byte payload.
-    // Slots hold instance fields or method literals. Align the header for the slots that follow.
+    // Slots hold object references, including instance fields and method literals.
+    // Align the header for the slots that follow.
     // The byte payload holds method bytecodes, scalar values, or string bytes.
     struct alignas(Oop) Header {
         Oop klass;
@@ -102,6 +109,8 @@ private:
     // Each block has its own allocation, so growing the handle table leaves payloads in place.
     std::vector<std::unique_ptr<std::byte[]>> objects_;
     std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
+    // Writer payloads grow independently of their fixed heap blocks.
+    std::map<std::size_t, std::string> byteBuffers_;
     std::optional<BooleanObjects> booleanObjects_;
 };
 

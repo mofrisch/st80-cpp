@@ -122,6 +122,30 @@ void storesLengthDelimitedStrings() {
     require(heap.stringValue(string) == input, "A string must preserve bytes after an embedded NUL");
 }
 
+void copiesByteWriteBufferContents() {
+    Heap heap;
+    const auto stringClass = heap.newInstance({}, 0);
+    const auto buffer = heap.newByteWriteBuffer({}, stringClass);
+    const auto otherBuffer = heap.newByteWriteBuffer({}, {});
+    const auto empty = heap.byteWriteBufferContents(buffer);
+
+    heap.appendByte(buffer, std::byte{0x00});
+    heap.appendByte(buffer, std::byte{0xFF});
+    const auto firstContents = heap.byteWriteBufferContents(buffer);
+    const auto firstBytes = heap.stringValue(firstContents);
+    heap.appendByte(buffer, std::byte{0x61});
+    const auto nextContents = heap.byteWriteBufferContents(buffer);
+
+    require(heap.classOf(empty) == stringClass && heap.stringValue(empty).empty(),
+            "An empty buffer must produce an empty String of the requested class");
+    require(heap.classOf(firstContents) == stringClass && firstBytes == std::string_view{"\0\xff", 2},
+            "The copied String must preserve arbitrary bytes despite later writes");
+    require(heap.stringValue(nextContents) == std::string_view{"\0\xff" "a", 3},
+            "A new copy must contain all bytes written so far");
+    require(heap.stringValue(heap.byteWriteBufferContents(otherBuffer)).empty(),
+            "Each write buffer must have its own contents");
+}
+
 void rejectsMismatchedObjectFormats() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
@@ -210,6 +234,7 @@ int main(int argc, char* argv[]) {
         TestCase{"recognizesSmallIntegerFormat", recognizesSmallIntegerFormat},
         TestCase{"copiesStringPayloadAndKeepsClass", copiesStringPayloadAndKeepsClass},
         TestCase{"storesLengthDelimitedStrings", storesLengthDelimitedStrings},
+        TestCase{"copiesByteWriteBufferContents", copiesByteWriteBufferContents},
         TestCase{"rejectsMismatchedObjectFormats", rejectsMismatchedObjectFormats},
         TestCase{"storesCompiledMethodPayload", storesCompiledMethodPayload},
         TestCase{"allowsEmptyMethodPayload", allowsEmptyMethodPayload},

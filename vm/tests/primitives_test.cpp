@@ -179,17 +179,17 @@ st80::Oop makeNextByteCaller(Heap& heap, const st80::BootstrapObjects& objects) 
         {}, std::array{objects.standardInput, objects.nextByteSelector}, sendUnaryAndReturn);
 }
 
-template <typename Operation>
-void expectNextByteError(Operation operation, std::string_view expected) {
+template <typename Error = std::runtime_error, typename Operation>
+void expectPrimitiveError(Operation operation, std::string_view expected) {
     try {
         operation();
-    } catch (const std::runtime_error& error) {
+    } catch (const Error& error) {
         if (error.what() == expected) {
             return;
         }
         throw;
     }
-    throw std::runtime_error("Expected nextByte to report: " + std::string{expected});
+    throw std::runtime_error("Expected primitive to report: " + std::string{expected});
 }
 
 void readsBytesAndReturnsNilAtEndOfInput() {
@@ -271,7 +271,7 @@ void rejectsNextByteOnFailedInput() {
         std::istringstream input;
         input.setstate(state);
         const st80::TerminalInput terminalInput{input, objects.smallIntegerClass, objects.nilObject};
-        expectNextByteError([&] {
+        expectPrimitiveError([&] {
             static_cast<void>(st80::executeMethod(heap, caller, terminalInput));
         }, "nextByte failed to read from the input stream");
     }
@@ -291,10 +291,10 @@ void rejectsInvalidNextByteInvocation() {
         throw std::runtime_error("nextByte must decline an incorrect argument count");
     }
 
-    expectNextByteError([&] {
+    expectPrimitiveError([&] {
         static_cast<void>(st80::executeMethod(heap, caller));
     }, message);
-    expectNextByteError([&] {
+    expectPrimitiveError([&] {
         static_cast<void>(st80::tryPrimitive(
             heap, nullptr, nextByte, objects.standardInput, {}, &terminalInput));
     }, message);
@@ -379,6 +379,76 @@ void rejectsStringByteAtOnReadOnlyHeap() {
     throw std::runtime_error("Expected String byteAt: to require a mutable heap");
 }
 
+void writesBytesAndReturnsSmalltalkString() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto buffer = heap.newByteWriteBuffer(objects.byteWriteBufferClass, objects.stringClass);
+
+    for (const auto value : {120, 121}) {
+        const auto byte = heap.newSmallInteger(objects.smallIntegerClass, value);
+        const auto write = heap.newCompiledMethod(
+            {}, std::array{buffer, byte, objects.nextPutByteSelector}, sendOneAndReturn);
+        if (st80::executeMethod(heap, write) != byte) {
+            throw std::runtime_error("nextPutByte: must return the byte it wrote");
+        }
+    }
+
+    const auto read = heap.newCompiledMethod(
+        {}, std::array{buffer, objects.contentsSelector}, sendUnaryAndReturn);
+    const auto result = st80::executeMethod(heap, read);
+    if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != "xy") {
+        throw std::runtime_error("Writing bytes 120 and 121 must produce the Smalltalk String xy");
+    }
+}
+
+void declinesByteWriteBufferPrimitivesForInvalidOperands() {
+    Heap heap;
+    const auto buffer = heap.newByteWriteBuffer({}, {});
+    const auto integer = heap.newSmallInteger({}, 10);
+    constexpr auto writeByte = st80::Primitive::byteWriteBufferNextPutByte;
+    constexpr auto contents = st80::Primitive::byteWriteBufferContents;
+
+    if (st80::tryPrimitive(heap, &heap, writeByte, buffer, {}) ||
+        st80::tryPrimitive(heap, &heap, writeByte, integer, std::array{integer}) ||
+        st80::tryPrimitive(heap, &heap, writeByte, buffer, std::array{buffer})) {
+        throw std::runtime_error("nextPutByte: must decline invalid receivers and arguments");
+    }
+    if (st80::tryPrimitive(heap, &heap, contents, buffer, std::array{integer}) ||
+        st80::tryPrimitive(heap, &heap, contents, st80::Oop{}, {})) {
+        throw std::runtime_error("ByteWriteBuffer contents must decline invalid receivers and arguments");
+    }
+}
+
+void rejectsOutOfRangeWriteBufferBytes() {
+    Heap heap;
+    const auto buffer = heap.newByteWriteBuffer({}, {});
+
+    for (const auto value : {-1, 256}) {
+        const auto argument = heap.newSmallInteger({}, value);
+        expectPrimitiveError<std::out_of_range>([&] {
+            static_cast<void>(st80::tryPrimitive(
+                heap, &heap, st80::Primitive::byteWriteBufferNextPutByte, buffer, std::array{argument}));
+        }, "nextPutByte: requires a byte from 0 to 255");
+    }
+    if (!heap.stringValue(heap.byteWriteBufferContents(buffer)).empty()) {
+        throw std::runtime_error("Rejected writes must leave the buffer empty");
+    }
+}
+
+void rejectsByteWriteBufferPrimitivesOnReadOnlyHeap() {
+    Heap heap;
+    const auto buffer = heap.newByteWriteBuffer({}, {});
+    const auto byte = heap.newSmallInteger({}, 10);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::tryPrimitive(
+            heap, nullptr, st80::Primitive::byteWriteBufferNextPutByte, buffer, std::array{byte}));
+    }, "nextPutByte: requires a mutable heap");
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::tryPrimitive(
+            heap, nullptr, st80::Primitive::byteWriteBufferContents, buffer, {}));
+    }, "ByteWriteBuffer contents requires a mutable heap");
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -404,6 +474,11 @@ int main(int argc, char* argv[]) {
         TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},
         TestCase{"rejectsStringByteAtOnReadOnlyHeap", rejectsStringByteAtOnReadOnlyHeap},
+        TestCase{"writesBytesAndReturnsSmalltalkString", writesBytesAndReturnsSmalltalkString},
+        TestCase{"declinesByteWriteBufferPrimitivesForInvalidOperands",
+                 declinesByteWriteBufferPrimitivesForInvalidOperands},
+        TestCase{"rejectsOutOfRangeWriteBufferBytes", rejectsOutOfRangeWriteBufferBytes},
+        TestCase{"rejectsByteWriteBufferPrimitivesOnReadOnlyHeap", rejectsByteWriteBufferPrimitivesOnReadOnlyHeap},
     };
     return st80::test::runTests(argc, argv, cases);
 }

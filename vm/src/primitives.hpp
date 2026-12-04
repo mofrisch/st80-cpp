@@ -15,7 +15,9 @@ enum class Primitive : unsigned int {
     objectIdentity = 110,
     objectClass = 111,
     nextByte = 128, // First implementation-private index in the Blue Book.
-    stringByteAt = 129
+    stringByteAt = 129,
+    byteWriteBufferNextPutByte = 130,
+    byteWriteBufferContents = 131
 };
 
 struct TerminalInput {
