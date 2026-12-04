@@ -15,7 +15,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -276,25 +275,34 @@ void loadsReadLineFromSmalltalkSource() {
         heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH));
     const auto method = heap.lookupMethod(objects.byteWriteBufferClass, selector);
     constexpr std::array bytecodes{
-        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, // Read and save the next byte.
-        std::byte{0x11}, std::byte{0x21}, std::byte{0xE2}, // Test for EOF before comparing the byte with 10.
-        std::byte{0x9A}, std::byte{0x70}, std::byte{0xD3}, std::byte{0x7C}, // Return self contents at EOF.
-        std::byte{0x11}, std::byte{0x25}, std::byte{0xE4}, // Test for a line feed.
-        std::byte{0x9A}, std::byte{0x70}, std::byte{0xD3}, std::byte{0x7C}, // Return self contents at a line feed.
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, // Read the first byte.
+        std::byte{0x11}, std::byte{0x21}, std::byte{0xE2}, // Check for EOF before the line starts.
+        std::byte{0x99}, std::byte{0x11}, std::byte{0x7C}, // Return the original nil at immediate EOF.
+        std::byte{0x11}, std::byte{0x24}, std::byte{0xE3}, // Test for a line feed.
+        std::byte{0x9A}, std::byte{0x70}, std::byte{0xD5}, std::byte{0x7C}, // Return self contents at a line feed.
         std::byte{0x70}, std::byte{0x11}, std::byte{0xE6}, std::byte{0x87}, // Append the byte and discard the result.
-        std::byte{0xA3}, std::byte{0xE9}, // Jump back to the read.
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, // Read the next byte.
+        std::byte{0x11}, std::byte{0x21}, std::byte{0xE2}, // Check for EOF after at least one byte.
+        std::byte{0x9A}, std::byte{0x70}, std::byte{0xD5}, std::byte{0x7C}, // Return the unterminated line.
+        std::byte{0xA3}, std::byte{0xE9}, // Jump back to check for a line feed.
     };
     if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
         throw std::runtime_error("Expected the Blue Book bytecodes for readLineFrom: on the write buffer class");
     }
 
     using Traits = std::istringstream::traits_type;
+    struct ReadLineCase {
+        const char* source;
+        std::optional<std::string_view> expectedLine;
+        Traits::int_type expectedNext;
+    };
     constexpr std::array cases{
-        std::tuple{"x\nrest", "x", Traits::to_int_type('r')},
-        std::tuple{"x", "x", Traits::eof()},
-        std::tuple{"xy\nrest", "xy", Traits::to_int_type('r')},
-        std::tuple{"\nrest", "", Traits::to_int_type('r')},
-        std::tuple{"", "", Traits::eof()},
+        ReadLineCase{"", std::nullopt, Traits::eof()},
+        ReadLineCase{"\nrest", "", Traits::to_int_type('r')},
+        ReadLineCase{"xy", "xy", Traits::eof()},
+        ReadLineCase{"x", "x", Traits::eof()},
+        ReadLineCase{"x\nrest", "x", Traits::to_int_type('r')},
+        ReadLineCase{"xy\nrest", "xy", Traits::to_int_type('r')},
     };
     for (const auto& [source, expectedLine, expectedNext] : cases) {
         const auto buffer = heap.newByteWriteBuffer(objects.byteWriteBufferClass, objects.stringClass);
@@ -304,8 +312,12 @@ void loadsReadLineFromSmalltalkSource() {
         const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
         const auto result = st80::executeMethod(heap, caller, input);
 
-        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != expectedLine) {
-            throw std::runtime_error("Expected readLineFrom: to return the line as a Smalltalk String");
+        if (expectedLine) {
+            if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != *expectedLine) {
+                throw std::runtime_error("Expected readLineFrom: to return the line as a Smalltalk String");
+            }
+        } else if (result != objects.nilObject) {
+            throw std::runtime_error("Expected readLineFrom: to return the bootstrapped nil at immediate EOF");
         }
         if (stream.peek() != expectedNext) {
             throw std::runtime_error("readLineFrom: stopped at the wrong stream position");
