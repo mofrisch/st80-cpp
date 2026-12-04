@@ -1,4 +1,5 @@
 #include "heap.hpp"
+#include "heap_layout.hpp"
 #include "test_runner.hpp"
 
 #include <algorithm>
@@ -64,6 +65,23 @@ void rejectsOversizedInstances() {
     requireThrows<std::length_error>([&] {
         static_cast<void>(heap.newInstance({}, std::numeric_limits<std::size_t>::max()));
     }, "The heap must reject a field count that overflows the object size");
+}
+
+void checksHeapObjectSizeLimits() {
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    constexpr auto headerSize = sizeof(std::size_t);
+    constexpr auto payloadCapacity = maximum - headerSize;
+    constexpr std::size_t slotCount = 1;
+    constexpr auto combinedByteCapacity = payloadCapacity - slotCount * sizeof(Oop);
+
+    require(st80::detail::checkedHeapObjectSize(headerSize, slotCount, combinedByteCapacity) == maximum,
+            "The largest representable object size must be calculated without overflow");
+    requireThrows<std::length_error>([&] {
+        static_cast<void>(st80::detail::checkedHeapObjectSize(headerSize, 0, payloadCapacity + 1));
+    }, "The heap must reject a byte payload that overflows even without slots");
+    requireThrows<std::length_error>([&] {
+        static_cast<void>(st80::detail::checkedHeapObjectSize(headerSize, slotCount, combinedByteCapacity + 1));
+    }, "The heap must reject an overflow from the combined slot and byte payloads");
 }
 
 void rejectsInvalidObjectHandles() {
@@ -229,6 +247,7 @@ int main(int argc, char* argv[]) {
         TestCase{"clearsClassReference", clearsClassReference},
         TestCase{"initializesInstanceFields", initializesInstanceFields},
         TestCase{"rejectsOversizedInstances", rejectsOversizedInstances},
+        TestCase{"checksHeapObjectSizeLimits", checksHeapObjectSizeLimits},
         TestCase{"rejectsInvalidObjectHandles", rejectsInvalidObjectHandles},
         TestCase{"storesSmallIntegerWithClass", storesSmallIntegerWithClass},
         TestCase{"recognizesSmallIntegerFormat", recognizesSmallIntegerFormat},

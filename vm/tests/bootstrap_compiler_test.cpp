@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -213,7 +214,7 @@ void rejectsInvalidBootstrapScannerSource() {
 }
 
 void expectInputMethodByte(std::string_view source, const std::string& input,
-                           std::int64_t expectedByte, std::span<const std::byte> expectedCode,
+                           std::optional<std::int64_t> expectedByte, std::span<const std::byte> expectedCode,
                            std::istringstream::int_type expectedNext = std::istringstream::traits_type::eof()) {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -229,8 +230,12 @@ void expectInputMethodByte(std::string_view source, const std::string& input,
         {}, std::array{loaded.receiver, objects.standardInput, loaded.selector}, sendOneAndReturn);
     const auto result = st80::executeMethod(heap, caller, terminalInput);
 
-    if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expectedByte) {
-        throw std::runtime_error("Expected a SmallInteger byte value of " + std::to_string(expectedByte));
+    if (expectedByte) {
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != *expectedByte) {
+            throw std::runtime_error("Expected a SmallInteger byte value of " + std::to_string(*expectedByte));
+        }
+    } else if (result != objects.nilObject) {
+        throw std::runtime_error("Expected the bootstrapped nil object by identity");
     }
     if (stream.peek() != expectedNext) {
         throw std::runtime_error("The input method stopped at the wrong stream position");
@@ -266,6 +271,71 @@ void loadsReadByteFromSmalltalkSource() {
 constexpr std::string_view loopMethodStart = "skipXsFrom: input | byte | byte := input nextByte. ";
 constexpr std::array readIntoByte{pushFirstArgument, sendUnary, std::byte{0x69}};
 constexpr std::array returnByte{std::byte{0x11}, returnTop};
+
+void compilesIfTrueNilGuardInLoadedMethod() {
+    constexpr std::string_view source = R"(
+        secondByteOrNilFrom: input
+            | byte |
+            byte := input nextByte.
+            (byte == nil) ifTrue: [ ^byte ].
+            ^input nextByte
+    )";
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69},
+        std::byte{0x11}, std::byte{0x21}, std::byte{0xE2}, // Send == nil.
+        std::byte{0x99}, std::byte{0x11}, std::byte{0x7C}, // Skip the early return if false.
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x7C},
+    };
+    expectInputMethodByte(source, "", std::nullopt, bytecodes);
+    expectInputMethodByte(source, "xyz", 121, bytecodes, 'z');
+}
+
+void compilesIfTrueNilGuardInsideWhileTrue() {
+    const auto source = std::string{loopMethodStart} +
+        "[ byte = 120 ] whileTrue: [ byte := input nextByte. (byte == nil) ifTrue: [ ^byte. ] ]. ^byte";
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69},
+        std::byte{0x11}, std::byte{0x22}, std::byte{0xE1},
+        std::byte{0xAC}, std::byte{0x0B},
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69},
+        std::byte{0x11}, std::byte{0x23}, std::byte{0xE4},
+        std::byte{0x99}, std::byte{0x11}, std::byte{0x7C},
+        std::byte{0xA3}, std::byte{0xF0},
+        std::byte{0x11}, std::byte{0x7C},
+    };
+    // At EOF the guard returns before the loop can send = to nil.
+    expectInputMethodByte(source, "x", std::nullopt, bytecodes);
+    expectInputMethodByte(source, "xxyrest", 121, bytecodes, 'r');
+}
+
+void compilesIfTrueNilGuardWithExtendedSends() {
+    constexpr std::array extendedGuard{
+        std::byte{0x11}, std::byte{0x2F}, std::byte{0x83}, std::byte{0x30},
+        std::byte{0x99}, std::byte{0x11}, std::byte{0x7C},
+    };
+    constexpr std::array doubleExtendedGuard{
+        std::byte{0x11}, std::byte{0x80}, std::byte{0xA0}, std::byte{0x84}, std::byte{1}, std::byte{33},
+        std::byte{0x99}, std::byte{0x11}, std::byte{0x7C},
+    };
+    const std::array cases{
+        std::pair{13u, std::span<const std::byte>{extendedGuard}},
+        std::pair{30u, std::span<const std::byte>{doubleExtendedGuard}},
+    };
+    for (const auto& [loopCount, guard] : cases) {
+        auto source = std::string{loopMethodStart};
+        std::vector<std::byte> bytecodes{readIntoByte.begin(), readIntoByte.end()};
+        for (unsigned slot = 2; slot < loopCount + 2; ++slot) {
+            source += "[ byte = 120 ] whileTrue: []. ";
+            bytecodes.insert(bytecodes.end(), {
+                std::byte{0x11}, static_cast<std::byte>(0x20 + slot), std::byte{0xE1},
+                std::byte{0xAC}, std::byte{0x02}, std::byte{0xA3}, std::byte{0xF9},
+            });
+        }
+        bytecodes.insert(bytecodes.end(), guard.begin(), guard.end());
+        bytecodes.insert(bytecodes.end(), returnByte.begin(), returnByte.end());
+        expectInputMethodByte(source + "(byte == nil) ifTrue: [ ^byte ]. ^byte", "yrest", 121, bytecodes, 'r');
+    }
+}
 
 void loadsSkipXsFromSmalltalkSource() {
     const auto source = readSmalltalkSource(ST80_SKIP_XS_SOURCE_PATH);
@@ -310,6 +380,26 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
     throw std::runtime_error("Expected the bootstrap compiler to reject the method");
 }
 
+void rejectsMalformedIfTrueNilGuard() {
+    constexpr auto invalidGuard = "Expected (temporary == nil) ifTrue: [^expression]";
+    constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
+    constexpr std::array cases{
+        std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte = nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte == true) ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte == nil ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte == nil) ifFalse: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte == nil) ifTrue: ^byte", invalidGuard},
+        std::pair{"(byte == nil) ifTrue: [ byte ]. ^byte", invalidGuard},
+        std::pair{"(byte == nil) ifTrue: [ ^byte. ^byte", invalidGuard},
+        std::pair{"(unknown == nil) ifTrue: [ ^byte ]. ^byte", invalidMethod},
+        std::pair{"(byte == nil) ifTrue: [ ^unknown ]. ^byte", invalidMethod},
+    };
+    for (const auto& [guard, expected] : cases) {
+        expectInputMethodRejection(std::string{loopMethodStart} + guard, expected);
+    }
+}
+
 void rejectsMalformedWhileTrueSource() {
     constexpr auto invalidLoop = "Expected [temporary = integer] whileTrue: [statements]";
     constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
@@ -325,6 +415,7 @@ void rejectsMalformedWhileTrueSource() {
         std::pair{"[ byte = 9223372036854775808 ] whileTrue: []. ^byte", "SmallInteger literal out of range"},
         std::pair{"[ byte = 120 ] whileTrue: [ input nextByte byte ]. ^byte", invalidBody},
         std::pair{"[ byte = 120 ] whileTrue: [ input nextByte", invalidBody},
+        std::pair{"[ byte = 120 ] whileTrue: [ input nextByte.", invalidBody},
         std::pair{"[ byte = 120 ] whileTrue: [] ^byte", invalidMethod},
     };
     for (const auto& [loop, expected] : cases) {
@@ -461,6 +552,10 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsSecondByteFromSmalltalkSource", loadsSecondByteFromSmalltalkSource},
         TestCase{"compilesThreeInputStatements", compilesThreeInputStatements},
         TestCase{"loadsReadByteFromSmalltalkSource", loadsReadByteFromSmalltalkSource},
+        TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},
+        TestCase{"compilesIfTrueNilGuardInsideWhileTrue", compilesIfTrueNilGuardInsideWhileTrue},
+        TestCase{"compilesIfTrueNilGuardWithExtendedSends", compilesIfTrueNilGuardWithExtendedSends},
+        TestCase{"rejectsMalformedIfTrueNilGuard", rejectsMalformedIfTrueNilGuard},
         TestCase{"loadsSkipXsFromSmalltalkSource", loadsSkipXsFromSmalltalkSource},
         TestCase{"compilesWhileTrueWithMultipleBodyStatements", compilesWhileTrueWithMultipleBodyStatements},
         TestCase{"rejectsMalformedWhileTrueSource", rejectsMalformedWhileTrueSource},

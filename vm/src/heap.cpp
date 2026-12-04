@@ -1,4 +1,5 @@
 #include "heap.hpp"
+#include "heap_layout.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -8,6 +9,16 @@
 #include <utility>
 
 namespace st80 {
+
+std::size_t detail::checkedHeapObjectSize(std::size_t headerSize, std::size_t slotCount,
+                                         std::size_t byteCount) {
+    // Check the remaining capacity before multiplying the slot count or adding the byte counts.
+    const auto capacity = std::numeric_limits<std::size_t>::max() - headerSize;
+    if (byteCount > capacity || slotCount > (capacity - byteCount) / sizeof(Oop)) {
+        throw std::length_error("Smalltalk object size overflow");
+    }
+    return headerSize + slotCount * sizeof(Oop) + byteCount;
+}
 
 Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
     objects_.push_back(allocate({klass, Format::instance, 0, fieldCount, 0}));
@@ -171,14 +182,7 @@ std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
         static_cast<void>(block(metadata.klass));
     }
 
-    // Check the remaining capacity before multiplying the slot count or adding the byte counts.
-    constexpr auto capacity = std::numeric_limits<std::size_t>::max() - sizeof(Header);
-    if (metadata.byteCount > capacity ||
-        metadata.slotCount > (capacity - metadata.byteCount) / sizeof(Oop)) {
-        throw std::length_error("Smalltalk object size overflow");
-    }
-
-    const auto size = sizeof(Header) + metadata.slotCount * sizeof(Oop) + metadata.byteCount;
+    const auto size = detail::checkedHeapObjectSize(sizeof(Header), metadata.slotCount, metadata.byteCount);
     auto storage = std::make_unique_for_overwrite<std::byte[]>(size);
 
     // Construct typed objects in the byte buffer and initialize every slot to an empty handle.

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace st80 {
@@ -29,6 +30,26 @@ void emitTemporary(std::vector<std::byte>& bytecodes, unsigned index,
     }
     // In the extended descriptor, 01 selects the temporary frame.
     bytecodes.insert(bytecodes.end(), {encode(extended), static_cast<std::byte>(0x40 | index)});
+}
+
+void emitPushLiteral(std::vector<std::byte>& bytecodes, unsigned index) {
+    if (index < 32) {
+        bytecodes.push_back(encode(Opcode::pushLiteral, index));
+    } else {
+        bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush), static_cast<std::byte>(0x80 | index)});
+    }
+}
+
+void emitSendOne(std::vector<std::byte>& bytecodes, unsigned selectorIndex) {
+    if (selectorIndex < 16) {
+        bytecodes.push_back(encode(Opcode::sendOne, selectorIndex));
+    } else if (selectorIndex < 32) {
+        bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedSend),
+                                           static_cast<std::byte>(0x20 | selectorIndex)});
+    } else {
+        bytecodes.insert(bytecodes.end(), {encode(Opcode::doubleExtendedSend), std::byte{1},
+                                           static_cast<std::byte>(selectorIndex)});
+    }
 }
 
 void closeWhileTrueLoop(std::vector<std::byte>& bytecodes, std::size_t conditionStart,
@@ -192,8 +213,21 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
     }
 
     std::vector<std::byte> bytecodes;
-    std::vector<std::int64_t> loopConstants;
-    constexpr unsigned equalitySelectorSlot = 1;
+    std::vector literals{objects.nextByteSelector};
+    // Reserve slots during compilation and allocate integer objects after validating the source.
+    std::vector<std::pair<unsigned, std::int64_t>> integerLiterals;
+    const auto appendLiteral = [&](Oop object) {
+        const auto index = literals.size();
+        if (index >= 64) {
+            throw std::runtime_error("Too many literals in bootstrap method");
+        }
+        literals.push_back(object);
+        return static_cast<unsigned>(index);
+    };
+    const auto objectLiteral = [&](Oop object) {
+        const auto found = std::ranges::find(literals, object);
+        return found == literals.end() ? appendLiteral(object) : static_cast<unsigned>(found - literals.begin());
+    };
     const auto localSlot = [&](std::string_view name) {
         const auto found = std::ranges::find(localNames, name);
         if (found == localNames.end()) {
@@ -212,7 +246,39 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
     };
 
+    const auto emitNilGuard = [&](std::string_view& text) {
+        constexpr auto invalidGuard = "Expected (temporary == nil) ifTrue: [^expression]";
+        const auto tested = readIdentifier(text);
+        if (tested.empty() || !consumePrefix(text, "==") || readIdentifier(text) != "nil" ||
+            !consumePrefix(text, ")") || !consumePrefix(text, "ifTrue:") ||
+            !consumePrefix(text, "[") || !consumePrefix(text, "^")) {
+            throw std::runtime_error(invalidGuard);
+        }
+
+        emitTemporary(bytecodes, localSlot(tested), Opcode::pushTemporary, 16, Opcode::extendedPush);
+        emitPushLiteral(bytecodes, objectLiteral(objects.nilObject));
+        emitSendOne(bytecodes, objectLiteral(objects.identitySelector));
+        const auto exitJump = bytecodes.size();
+        bytecodes.emplace_back();
+
+        const auto returned = readIdentifier(text);
+        emitExpression(text, returned);
+        bytecodes.push_back(returnTop);
+        consumePrefix(text, ".");
+        if (!consumePrefix(text, "]")) {
+            throw std::runtime_error(invalidGuard);
+        }
+
+        // The inlined return exits this method. A false condition skips the return expression.
+        const auto blockSize = bytecodes.size() - exitJump - 1;
+        bytecodes[exitJump] = encode(Opcode::jumpIfFalse, static_cast<unsigned>(blockSize - 1));
+    };
+
     const auto emitStatement = [&](std::string_view& text, bool returns) {
+        if (!returns && consumePrefix(text, "(")) {
+            emitNilGuard(text);
+            return;
+        }
         const auto name = readIdentifier(text);
         if (!returns && consumePrefix(text, ":=")) {
             const auto slot = localSlot(name);
@@ -240,37 +306,25 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
             throw std::runtime_error(invalidLoop);
         }
 
-        const auto bodyEnd = source.find(']');
-        if (bodyEnd == std::string_view::npos) {
-            throw std::runtime_error(invalidBody);
-        }
-        auto body = trim(source.substr(0, bodyEnd));
-        source.remove_prefix(bodyEnd + 1);
-
-        // Keep the existing nextByte selector in slot zero, then reserve a slot for equality.
-        const auto literalIndex = loopConstants.size() + equalitySelectorSlot + 1;
-        if (literalIndex >= 64) {
-            throw std::runtime_error("Too many literals in bootstrap method");
-        }
-        loopConstants.push_back(parseSmallInteger(trim(condition)));
+        const auto equalitySelector = objectLiteral(objects.equalitySelector);
+        const auto value = parseSmallInteger(trim(condition));
+        const auto literalIndex = appendLiteral({});
+        integerLiterals.emplace_back(literalIndex, value);
         const auto conditionStart = bytecodes.size();
         emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
-        if (literalIndex < 32) {
-            bytecodes.push_back(encode(Opcode::pushLiteral, static_cast<unsigned>(literalIndex)));
-        } else {
-            bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush),
-                                               static_cast<std::byte>(0x80 | literalIndex)});
-        }
-        bytecodes.push_back(encode(Opcode::sendOne, equalitySelectorSlot));
+        emitPushLiteral(bytecodes, literalIndex);
+        emitSendOne(bytecodes, equalitySelector);
         const auto exitJump = bytecodes.size();
         bytecodes.resize(exitJump + 2);
 
-        while (!body.empty()) {
-            emitStatement(body, false);
-            if (!consumePrefix(body, ".") && !body.empty()) {
+        while (!consumePrefix(source, "]")) {
+            if (source.empty()) {
                 throw std::runtime_error(invalidBody);
             }
-            body = trim(body);
+            emitStatement(source, false);
+            if (!consumePrefix(source, ".") && !source.starts_with(']')) {
+                throw std::runtime_error(invalidBody);
+            }
         }
         closeWhileTrueLoop(bytecodes, conditionStart, exitJump);
     };
@@ -288,12 +342,8 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
             if (!trim(source).empty()) {
                 throw std::runtime_error(invalidMethod);
             }
-            std::vector literals{objects.nextByteSelector};
-            if (!loopConstants.empty()) {
-                literals.push_back(objects.equalitySelector);
-                for (const auto value : loopConstants) {
-                    literals.push_back(heap.newSmallInteger(objects.smallIntegerClass, value));
-                }
+            for (const auto& [index, value] : integerLiterals) {
+                literals[index] = heap.newSmallInteger(objects.smallIntegerClass, value);
             }
             const auto method = heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + 1);
             return installBootstrapMethod(heap, method);
