@@ -17,6 +17,7 @@ target_include_directories(st80_vm PUBLIC src)
 
 add_executable(st80 src/main.cpp)
 target_link_libraries(st80 PRIVATE st80_vm)
+target_compile_definitions(st80 PRIVATE ST80_BOOTSTRAP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler")
 
 # CTest provides BUILD_TESTING so the test executables can be omitted from a build.
 include(CTest)
