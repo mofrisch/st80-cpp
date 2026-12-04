@@ -1,4 +1,26 @@
 {
     "cmake.sourceDirectory": "/Users/mo/Development/st80-cpp/vm",
-    "cmake.ctest.testSuiteDelimiter": "\\."
+    "cmake.ctest.testSuiteDelimiter": "\\.",
+    "files.associations": {
+        "**/smalltalk/compiler/**/*.st": "st80-smalltalk"
+    },
+    "[st80-smalltalk]": {
+        "editor.semanticHighlighting.enabled": true
+    },
+    "editor.semanticTokenColorCustomizations": {
+        "[Visual Studio 2017 Dark - C++]": {
+            "rules": {
+                "parameter:st80-smalltalk": "#9CDCFE",
+                "variable:st80-smalltalk": "#D7BAFF"
+            }
+        }
+    },
+    "editor.tokenColorCustomizations": {
+        "textMateRules": [
+            {
+                "scope": "source.smalltalk.st80 constant.numeric",
+                "settings": { "fontStyle": "bold" }
+            }
+        ]
+    }
 }

@@ -1,0 +1,14 @@
+{
+    "name": "ST80 Bootstrap Smalltalk",
+    "scopeName": "source.smalltalk.st80",
+    "patterns": [
+        {
+            "match": "\\A[ \\t]*([A-Za-z][A-Za-z0-9]*:)[ \\t]+([A-Za-z][A-Za-z0-9]*)\\b",
+            "captures": {
+                "1": { "name": "entity.name.function.definition.smalltalk" },
+                "2": { "name": "variable.parameter.smalltalk" }
+            }
+        },
+        { "include": "source.smalltalk.gnu" }
+    ]
+}

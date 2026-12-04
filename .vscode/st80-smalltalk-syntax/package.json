@@ -1,0 +1,29 @@
+{
+    "name": "smalltalk-syntax",
+    "displayName": "ST80 Bootstrap Smalltalk",
+    "description": "TextMate syntax highlighting for st80-cpp bootstrap method files.",
+    "version": "0.0.4",
+    "publisher": "st80-cpp",
+    "engines": {
+        "vscode": "^1.82.0"
+    },
+    "categories": ["Programming Languages"],
+    "main": "./extension.js",
+    "activationEvents": ["onLanguage:st80-smalltalk"],
+    "extensionDependencies": ["leocamello.vscode-smalltalk"],
+    "contributes": {
+        "languages": [
+            {
+                "id": "st80-smalltalk",
+                "aliases": ["ST80 Bootstrap Smalltalk"]
+            }
+        ],
+        "grammars": [
+            {
+                "language": "st80-smalltalk",
+                "scopeName": "source.smalltalk.st80",
+                "path": "./st80-smalltalk.tmLanguage.json"
+            }
+        ]
+    }
+}
