@@ -175,3 +175,48 @@ test('browses and replaces methods on the same live image as the Workspace', asy
   assert.deepEqual(await methods('MissingBrowserClass'),
     { ok: false, text: 'The selected class is not available in this session.' });
 });
+
+test('creates classes in the same live image as the Workspace', async (t) => {
+  const origin = await startWorkspace(t);
+  const sessionId = randomUUID();
+  const definition = { superclassName: 'BrowserBase', className: 'BrowserCreated', instanceVariableNames: 'value' };
+  const createClass = async (fields, status = 200) => {
+    const response = await post(origin, '/api/browser/create-class', { sessionId, ...definition, ...fields });
+    assert.equal(response.status, status);
+    return response.json();
+  };
+  const evaluate = async (source) => {
+    const response = await requestEvaluation(origin, sessionId, source);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  assert.deepEqual(await createClass({ superclassName: 'Object', className: 'BrowserBase', instanceVariableNames: '' }),
+    { ok: true, text: 'BrowserBase' });
+  assert.deepEqual(await evaluate("BrowserBase class compile: 'printString ^42'"), { ok: true, text: 'printString' });
+  assert.deepEqual(await createClass(), { ok: true, text: 'BrowserCreated' });
+
+  assert.deepEqual(await createClass({ className: 'lowercase' }, 400),
+    { ok: false, text: 'Enter a class name starting with a capital letter and using only letters and digits.' });
+  assert.deepEqual(await createClass({ superclassName: 'BrowserBase class' }, 400),
+    { ok: false, text: 'Select a Smalltalk superclass.' });
+  assert.deepEqual(await createClass({ instanceVariableNames: ['value'] }, 400),
+    { ok: false, text: 'Enter instance variable names as text.' });
+  assert.deepEqual(await createClass({ className: 'InvalidSlots', instanceVariableNames: "value' next" }),
+    { ok: false, text: 'Error: Invalid class definition: Invalid instance variable declaration' });
+  assert.deepEqual(await createClass({ instanceVariableNames: '' }),
+    { ok: false, text: 'Error: The global name is already in use' });
+
+  const catalog = await post(origin, '/api/browser/classes', { sessionId });
+  assert.equal(catalog.status, 200);
+  const { classes } = await catalog.json();
+  assert.deepEqual(classes.find(({ name }) => name === 'BrowserCreated'),
+    { name: 'BrowserCreated', superclass: 'BrowserBase' });
+  assert.equal(classes.some(({ name }) => name === 'InvalidSlots'), false);
+
+  assert.deepEqual(await evaluate('Smalltalk includesKey: #BrowserCreated'), { ok: true, text: 'true' });
+  assert.deepEqual(await evaluate("BrowserCreated compile: 'value: aNumber value := aNumber'"),
+    { ok: true, text: 'value:' });
+  assert.deepEqual(await evaluate("BrowserCreated compile: 'value ^value'"), { ok: true, text: 'value' });
+  assert.deepEqual(await evaluate('BrowserCreated new value: 42; value'), { ok: true, text: '42' });
+});

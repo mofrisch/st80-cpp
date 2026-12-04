@@ -3,7 +3,7 @@ import { getSessionId } from './session';
 
 type MethodInfo = { selector: string; source: string | null };
 type Methods = Record<Side, MethodInfo[]>;
-type BrowserOperation = 'classes' | 'methods' | 'compile';
+type BrowserOperation = 'classes' | 'methods' | 'compile' | 'create-class';
 type ListChoice = string | { name: string; depth: number };
 
 const allClasses = 'All classes';
@@ -27,6 +27,18 @@ const methodName = document.querySelector<HTMLElement>('#method-name')!;
 const editor = document.querySelector<HTMLTextAreaElement>('#method-source')!;
 const refresh = document.querySelector<HTMLButtonElement>('#browser-refresh')!;
 const save = document.querySelector<HTMLButtonElement>('#browser-save')!;
+const newClass = document.querySelector<HTMLButtonElement>('#browser-new-class')!;
+const classContextMenu = document.querySelector<HTMLElement>('#class-context-menu')!;
+const supportsClassContextMenu = typeof classContextMenu.showPopover === 'function';
+const newSubclass = document.querySelector<HTMLButtonElement>('#class-context-subclass')!;
+const newClassDialog = document.querySelector<HTMLDialogElement>('#new-class-dialog')!;
+const newClassForm = document.querySelector<HTMLFormElement>('#new-class-form')!;
+const newClassSuperclass = document.querySelector<HTMLSelectElement>('#new-class-superclass')!;
+const newClassName = document.querySelector<HTMLInputElement>('#new-class-name')!;
+const newClassVariables = document.querySelector<HTMLInputElement>('#new-class-variables')!;
+const newClassCancel = document.querySelector<HTMLButtonElement>('#new-class-cancel')!;
+const newClassCreate = document.querySelector<HTMLButtonElement>('#new-class-create')!;
+const newClassError = document.querySelector<HTMLElement>('#new-class-error')!;
 const status = document.querySelector<HTMLElement>('#browser-status')!;
 const dirty = document.querySelector<HTMLElement>('#browser-dirty')!;
 const sessionId = getSessionId();
@@ -40,6 +52,7 @@ let activeProtocol = allProtocols;
 let activeMethod: MethodInfo | undefined;
 let originalSource = '';
 let busy = false;
+let contextSuperclass: string | undefined;
 
 async function request<T extends object>(
   operation: BrowserOperation, options: Record<string, string> = {},
@@ -69,6 +82,11 @@ function showStatus(message: string, isError = false) {
   status.classList.toggle('error', isError);
 }
 
+function showNewClassStatus(message: string, isError = false) {
+  newClassError.textContent = message;
+  newClassError.classList.toggle('error', isError);
+}
+
 function hasUnsavedSource() {
   return activeMethod?.source != null && editor.value !== originalSource;
 }
@@ -85,6 +103,9 @@ function updateControls() {
   classFilter.readOnly = busy;
   save.disabled = busy || !changed || !editor.value.trim();
   save.textContent = busy && changed ? 'Saving…' : 'Save';
+  newClass.disabled = busy || classes.size === 0;
+  newClassSuperclass.disabled = newClassCancel.disabled = newClassCreate.disabled = busy;
+  newClassName.readOnly = newClassVariables.readOnly = busy;
   refresh.setAttribute('aria-disabled', String(busy));
   superclass.setAttribute('aria-disabled', String(busy));
   for (const button of [instanceSide, classSide]) {
@@ -108,15 +129,15 @@ function canLeaveMethod() {
   return !hasUnsavedSource() || window.confirm('Discard unsaved changes?');
 }
 
-async function runRequest(message: string, operation: () => Promise<void>) {
+async function runRequest(message: string, operation: () => Promise<void>, reportStatus = showStatus) {
   busy = true;
-  showStatus(message);
+  reportStatus(message);
   updateControls();
   try {
     await operation();
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unable to reach the local VM.';
-    showStatus(reason, true);
+    reportStatus(reason, true);
   } finally {
     busy = false;
     updateControls();
@@ -162,6 +183,10 @@ function renderChoices(list: HTMLUListElement, entries: readonly ListChoice[], s
     option.className = 'browser-choice';
     option.setAttribute('role', 'option');
     option.setAttribute('aria-disabled', String(busy));
+    if (list === classList && supportsClassContextMenu) {
+      option.setAttribute('aria-haspopup', 'menu');
+      option.setAttribute('aria-keyshortcuts', 'Shift+F10');
+    }
     option.dataset.name = name;
     option.textContent = option.title = name;
     if (depth > 0) {
@@ -192,6 +217,7 @@ function renderCategories() {
 }
 
 function renderClasses() {
+  classContextMenu.hidePopover?.();
   const query = classFilter.value.trim().toLowerCase();
   const entries = [...classes.values()].filter((entry) => query
     ? entry.name.toLowerCase().includes(query)
@@ -274,27 +300,95 @@ function chooseCategory(category: string) {
   showStatus('');
 }
 
+function selectClass(chosen: ClassInfo, classMethods: Methods, clearFilter: boolean) {
+  activeClass = chosen;
+  methods = classMethods;
+  if (activeCategory !== allClasses) {
+    activeCategory = classCategory(chosen, classes);
+  }
+  if (clearFilter) {
+    classFilter.value = '';
+  }
+  activeProtocol = allProtocols;
+  showMethod(undefined);
+  markSelection(categoryList, activeCategory);
+  renderClasses();
+  renderClassSelection();
+}
+
 async function openClass(name: string, clearFilter = false) {
   const chosen = classes.get(name);
   if (busy || !chosen || activeClass === chosen || !canLeaveMethod()) {
     return;
   }
   await runRequest('Loading methods…', async () => {
-    methods = await request<Methods>('methods', { className: chosen.name });
-    activeClass = chosen;
-    if (activeCategory !== allClasses) {
-      activeCategory = classCategory(chosen, classes);
-    }
-    if (clearFilter) {
-      classFilter.value = '';
-    }
-    activeProtocol = allProtocols;
-    showMethod(undefined);
-    markSelection(categoryList, activeCategory);
-    renderClasses();
-    renderClassSelection();
+    const classMethods = await request<Methods>('methods', { className: chosen.name });
+    selectClass(chosen, classMethods, clearFilter);
     showStatus('');
   });
+}
+
+function showClassContextMenu(event: MouseEvent | KeyboardEvent) {
+  const keyboard = event instanceof KeyboardEvent;
+  if (keyboard && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) {
+    return;
+  }
+  const option = (event.target as Element).closest<HTMLButtonElement>('button[data-name]');
+  const name = option?.dataset.name;
+  if (busy || !option || !name || !supportsClassContextMenu) {
+    return;
+  }
+  event.preventDefault();
+  classContextMenu.hidePopover();
+  contextSuperclass = name;
+  option.focus({ preventScroll: true });
+  classContextMenu.showPopover();
+
+  const row = option.getBoundingClientRect();
+  const x = keyboard ? row.left : event.clientX;
+  const y = keyboard ? row.bottom : event.clientY;
+  const { width, height } = classContextMenu.getBoundingClientRect();
+  const { clientWidth, clientHeight } = document.documentElement;
+  const margin = 4;
+  classContextMenu.style.left = `${Math.max(margin, Math.min(x, clientWidth - width - margin))}px`;
+  classContextMenu.style.top = `${Math.max(margin, Math.min(y, clientHeight - height - margin))}px`;
+  newSubclass.focus({ preventScroll: true });
+}
+
+function openNewClassDialog(superclassName = activeClass?.name) {
+  if (busy || classes.size === 0 || newClassDialog.open) {
+    return;
+  }
+  newClassForm.reset();
+  const names = [...classes.keys()].sort((a, b) => a.localeCompare(b, 'en'));
+  newClassSuperclass.replaceChildren(...names.map((name) => new Option(name, name)));
+  newClassSuperclass.value = superclassName ?? (classes.has('Object') ? 'Object' : names[0]);
+  showNewClassStatus('');
+  newClassDialog.showModal();
+}
+
+async function createClass(event: SubmitEvent) {
+  event.preventDefault();
+  if (busy || !newClassDialog.open || !canLeaveMethod()) {
+    return;
+  }
+  const name = newClassName.value;
+  const superclassName = newClassSuperclass.value;
+  const instanceVariableNames = newClassVariables.value;
+  await runRequest('Creating class…', async () => {
+    await request('create-class', { superclassName, className: name, instanceVariableNames });
+    const created = { name, superclass: superclassName };
+    classes.set(name, created);
+    activeCategory = allClasses;
+    activeSide = 'instance';
+    selectClass(created, { instance: [], class: [] }, true);
+    renderCategories();
+    newClassDialog.close();
+    showStatus(`Created ${name}.`);
+  }, showNewClassStatus);
+  if (!newClassDialog.open) {
+    classList.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+  }
 }
 
 async function refreshBrowser() {
@@ -429,6 +523,25 @@ bindChoices(protocolList, chooseProtocol);
 bindChoices(methodList, chooseMethod);
 refresh.addEventListener('click', refreshBrowser);
 save.addEventListener('click', saveMethod);
+newClass.addEventListener('click', () => openNewClassDialog());
+classList.addEventListener('contextmenu', showClassContextMenu);
+classList.addEventListener('keydown', showClassContextMenu);
+classContextMenu.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab') {
+    classContextMenu.hidePopover();
+  }
+});
+newSubclass.addEventListener('click', () => {
+  classContextMenu.hidePopover();
+  openNewClassDialog(contextSuperclass);
+});
+newClassForm.addEventListener('submit', createClass);
+newClassCancel.addEventListener('click', () => newClassDialog.close());
+newClassDialog.addEventListener('cancel', (event) => {
+  if (busy) {
+    event.preventDefault();
+  }
+});
 instanceSide.addEventListener('click', () => showSide('instance'));
 classSide.addEventListener('click', () => showSide('class'));
 superclass.addEventListener('click', () => {

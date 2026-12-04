@@ -10,11 +10,13 @@ const maxResultBytes = 1024 * 1024;
 const maxFrameHeaderBytes = 24;
 const maxSessions = 16;
 const sessionIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const classNamePattern = /^[A-Z][A-Za-z0-9]*$/;
 const operationsByPath = new Map([
   ['/api/evaluate', 'evaluate'],
   ['/api/browser/classes', 'classes'],
   ['/api/browser/methods', 'methods'],
   ['/api/browser/compile', 'compile'],
+  ['/api/browser/create-class', 'create-class'],
 ]);
 
 class RequestError extends Error {
@@ -190,6 +192,20 @@ function requestPayload(operation, data) {
   if (operation === 'classes') {
     return Buffer.alloc(0);
   }
+  if (operation === 'create-class') {
+    const { superclassName, className, instanceVariableNames } = data;
+    if (typeof superclassName !== 'string' || !classNamePattern.test(superclassName)) {
+      throw new RequestError(400, 'Select a Smalltalk superclass.');
+    }
+    if (typeof className !== 'string' || !classNamePattern.test(className)) {
+      throw new RequestError(400, 'Enter a class name starting with a capital letter and using only letters and digits.');
+    }
+    if (typeof instanceVariableNames !== 'string') {
+      throw new RequestError(400, 'Enter instance variable names as text.');
+    }
+    const names = instanceVariableNames.replaceAll("'", "''");
+    return encodePayload(`(${superclassName} subclass: #${className} instanceVariableNames: '${names}') name`);
+  }
   if (!isFrameField(data.className)) {
     throw new RequestError(400, 'Select a Smalltalk class.');
   }
@@ -263,7 +279,8 @@ export function createWorkspaceBridge({ executable = process.env.ST80_VM || defa
         session = new WorkspaceSession(vmExecutable, () => sessions.delete(sessionId));
         sessions.set(sessionId, session);
       }
-      const result = browserResponse(operation, await session.send(operation, payload));
+      const vmOperation = operation === 'create-class' ? 'evaluate' : operation;
+      const result = browserResponse(vmOperation, await session.send(vmOperation, payload));
       if (!response.destroyed) {
         sendJson(response, 200, result);
       }

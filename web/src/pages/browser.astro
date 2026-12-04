@@ -12,6 +12,9 @@ import '../styles/class-browser.css';
           <label class="visually-hidden" for="class-filter">Search classes</label>
           <input type="search" id="class-filter" placeholder="Search classes" autocomplete="off" />
         </div>
+        <button type="button" class="workbench-action" id="browser-new-class" aria-haspopup="dialog" aria-controls="new-class-dialog" disabled>
+          New Class
+        </button>
         <button type="button" class="workbench-action" id="browser-refresh">Refresh</button>
       </header>
 
@@ -83,6 +86,53 @@ import '../styles/class-browser.css';
         </div>
       </section>
     </div>
+
+    <div class="browser-class-menu" id="class-context-menu" popover="auto" role="menu" aria-label="Class actions">
+      <button type="button" class="browser-class-menu-item" id="class-context-subclass" role="menuitem">
+        New Subclass…
+      </button>
+    </div>
+
+    <dialog class="browser-class-dialog" id="new-class-dialog" aria-labelledby="new-class-title">
+      <form id="new-class-form">
+        <div class="workbench-toolbar browser-class-dialog-bar">
+          <h2 id="new-class-title">New Class</h2>
+        </div>
+        <div class="browser-class-dialog-body">
+          <div class="browser-class-fields">
+            <label for="new-class-superclass">Superclass</label>
+            <select id="new-class-superclass" required></select>
+            <label for="new-class-name">Class name</label>
+            <input
+              type="text"
+              id="new-class-name"
+              pattern="[A-Z][A-Za-z0-9]*"
+              title="Start with an uppercase letter and use only letters and digits."
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              required
+              autofocus
+            />
+            <label for="new-class-variables">Instance variables</label>
+            <input
+              type="text"
+              id="new-class-variables"
+              aria-describedby="new-class-variables-help"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+            />
+            <p id="new-class-variables-help">Separate names with spaces.</p>
+          </div>
+          <p id="new-class-error" class="browser-class-error" role="status" aria-atomic="true"></p>
+        </div>
+        <div class="workbench-toolbar browser-class-dialog-actions">
+          <button type="button" class="workbench-action" id="new-class-cancel">Cancel</button>
+          <button type="submit" class="workbench-action" id="new-class-create">Create</button>
+        </div>
+      </form>
+    </dialog>
   </main>
   <script src="../scripts/class-browser.ts"></script>
 </Workbench>
