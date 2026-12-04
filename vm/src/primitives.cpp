@@ -1,4 +1,6 @@
 #include "primitives.hpp"
+#include "bootstrap_compiler.hpp"
+#include "interpreter.hpp"
 
 #include <cstdint>
 #include <istream>
@@ -22,7 +24,7 @@ unsigned char checkedByte(const Heap& heap, Oop argument) {
 
 std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitive primitive,
                                Oop receiver, std::span<const Oop> arguments,
-                               const TerminalInput* input, std::ostream* output) {
+                               const TerminalInput* input, std::ostream* output, Oop method) {
     switch (primitive) {
     case Primitive::objectIdentity:
         if (arguments.size() == 1) {
@@ -156,6 +158,28 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             throw std::runtime_error("ByteWriteBuffer new requires a mutable heap");
         }
         return allocationHeap->newByteWriteBuffer(receiver, fields.front());
+    }
+    case Primitive::bootstrapEvaluate: {
+        if (!arguments.empty() || !heap.isString(receiver) || method == Oop{}) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("String evaluate requires a mutable heap");
+        }
+
+        const auto bindings = heap.literals(method);
+        if (bindings.size() != 6) {
+            throw std::runtime_error("String evaluate requires bootstrap expression bindings");
+        }
+        BootstrapObjects objects{};
+        objects.smallIntegerClass = bindings[0];
+        objects.yourselfSelector = bindings[1];
+        objects.additionSelector = bindings[2];
+        objects.nilObject = bindings[3];
+        objects.trueObject = bindings[4];
+        objects.falseObject = bindings[5];
+        const auto expression = compileBootstrapExpression(*allocationHeap, objects, heap.stringValue(receiver));
+        return executeMethod(*allocationHeap, expression);
     }
     case Primitive::none:
     default:

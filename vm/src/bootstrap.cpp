@@ -45,7 +45,7 @@ BootstrapObjects bootstrap(Heap& heap) {
     const auto identitySelector = heap.newInstance({}, 0);
     const auto identityMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
-    // Byte reads return a SmallInteger or nil. Lookup checks their classes directly.
+    // The bootstrap has no inherited lookup yet, so install identity on each relevant class.
     heap.installMethod(smallIntegerClass, identitySelector, identityMethod);
     heap.installMethod(heap.classOf(nilObject), identitySelector, identityMethod);
 
@@ -57,6 +57,7 @@ BootstrapObjects bootstrap(Heap& heap) {
     heap.installMethod(terminalInputClass, nextByteSelector, nextByteMethod);
 
     const auto stringClass = heap.newInstance({}, 0);
+    heap.installMethod(stringClass, identitySelector, identityMethod);
     const auto byteAtSelector = heap.newInstance({}, 0);
     const auto byteAtMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::stringByteAt));
@@ -65,6 +66,13 @@ BootstrapObjects bootstrap(Heap& heap) {
     const auto sizeSelector = heap.newInstance({}, 0);
     const auto sizeMethod = heap.newCompiledMethod({}, {}, {}, std::to_underlying(Primitive::size));
     heap.installMethod(stringClass, sizeSelector, sizeMethod);
+
+    const auto evaluateSelector = heap.newInstance({}, 0);
+    // Keep the expression compiler's bindings with this method so they survive another bootstrap.
+    const auto evaluateMethod = heap.newCompiledMethod(
+        {}, std::array{smallIntegerClass, yourselfSelector, additionSelector, nilObject, trueObject, falseObject},
+        {}, std::to_underlying(Primitive::bootstrapEvaluate));
+    heap.installMethod(stringClass, evaluateSelector, evaluateMethod);
 
     const auto byteWriteBufferMetaclass = heap.newInstance({}, 0);
     const auto byteWriteBufferClass = heap.newInstance(byteWriteBufferMetaclass, 1);
@@ -110,6 +118,10 @@ BootstrapObjects bootstrap(Heap& heap) {
         .sizeSelector = sizeSelector,
         .newSelector = newSelector,
         .printDigitOnSelector = heap.newInstance({}, 0),
+        .readLineFromSelector = heap.newInstance({}, 0),
+        .evaluateSelector = evaluateSelector,
+        .printStringSelector = heap.newInstance({}, 0),
+        .writeStringSelector = heap.newInstance({}, 0),
     };
 }
 

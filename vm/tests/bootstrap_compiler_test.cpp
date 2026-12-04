@@ -425,20 +425,24 @@ void loadsPrintStringFromSmalltalkSource() {
     }
 }
 
+void loadReplMethods(Heap& heap, const st80::BootstrapObjects& objects) {
+    static_cast<void>(st80::loadBootstrapMethod(
+        heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH)));
+    static_cast<void>(st80::loadBootstrapMethod(
+        heap, objects, objects.smallIntegerClass, readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
+    static_cast<void>(st80::loadBootstrapMethod(
+        heap, objects, objects.smallIntegerClass, readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH)));
+    static_cast<void>(st80::loadBootstrapMethod(
+        heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH)));
+}
+
 void runsOneReplTurn() {
     using st80::test::literalAt;
     using st80::test::sendOneAt;
 
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    const auto readLineFrom = st80::loadBootstrapMethod(
-        heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH));
-    static_cast<void>(st80::loadBootstrapMethod(
-        heap, objects, objects.smallIntegerClass, readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
-    const auto printString = st80::loadBootstrapMethod(
-        heap, objects, objects.smallIntegerClass, readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH));
-    const auto writeString = st80::loadBootstrapMethod(
-        heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH));
+    loadReplMethods(heap, objects);
 
     std::istringstream stream{"1 + 2\n"};
     const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
@@ -446,12 +450,12 @@ void runsOneReplTurn() {
 
     const auto buffer = heap.newByteWriteBuffer(objects.byteWriteBufferClass, objects.stringClass);
     const auto read = heap.newCompiledMethod(
-        {}, std::array{buffer, objects.standardInput, readLineFrom}, sendOneAndReturn);
+        {}, std::array{buffer, objects.standardInput, objects.readLineFromSelector}, sendOneAndReturn);
     const auto line = st80::executeMethod(heap, read, input, output);
 
     const auto expression = st80::compileBootstrapExpression(heap, objects, heap.stringValue(line));
     const auto value = st80::executeMethod(heap, expression, input, output);
-    const auto format = heap.newCompiledMethod({}, std::array{value, printString}, sendUnaryAndReturn);
+    const auto format = heap.newCompiledMethod({}, std::array{value, objects.printStringSelector}, sendUnaryAndReturn);
     const auto text = st80::executeMethod(heap, format, input, output);
 
     constexpr std::array writeAndTerminate{
@@ -460,12 +464,38 @@ void runsOneReplTurn() {
     };
     const auto lineFeed = heap.newSmallInteger(objects.smallIntegerClass, 10);
     const auto write = heap.newCompiledMethod(
-        {}, std::array{objects.standardOutput, text, writeString, lineFeed, objects.nextPutByteSelector},
+        {}, std::array{objects.standardOutput, text, objects.writeStringSelector, lineFeed, objects.nextPutByteSelector},
         writeAndTerminate);
     static_cast<void>(st80::executeMethod(heap, write, input, output));
 
     if (output.str() != "3\n") {
         throw std::runtime_error("Expected a REPL turn for 1 + 2 to write exactly 3 followed by a line feed");
+    }
+}
+
+void runsSmalltalkReplUntilEof() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    loadReplMethods(heap, objects);
+    const auto runFrom = st80::loadBootstrapMethod(
+        heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_RUN_SOURCE_PATH));
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{objects.standardOutput, objects.standardInput, runFrom}, sendOneAndReturn);
+
+    constexpr std::array cases{
+        std::pair{"1 + 2\n2 + 3", "3\n5\n"},
+        std::pair{"", ""},
+    };
+    for (const auto& [source, expected] : cases) {
+        std::istringstream stream{source};
+        std::ostringstream output;
+        const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
+        if (st80::executeMethod(heap, caller, input, output) != objects.nilObject || !stream.eof()) {
+            throw std::runtime_error("Smalltalk runFrom: must return the bootstrap nil at EOF");
+        }
+        if (output.str() != expected) {
+            throw std::runtime_error("Smalltalk runFrom: must print each result, including the final unterminated line");
+        }
     }
 }
 
@@ -720,6 +750,9 @@ void rejectsInvalidBootstrapMethodSource() {
         "printDigitOn: stream\n    ^stream nextPutByte: missingByte",
         "printString\n    ^ByteWriteBuffer contents",
         "printString\n    ^self printDigitOn",
+        "runFrom: input | buffer | buffer := ByteWriteBuffer new. ^buffer readLineFrom",
+        "runFrom: input\n    ^self writeString",
+        "run\n    ^self writeString: missingText",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
@@ -786,6 +819,7 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsPrintDigitOnFromSmalltalkSource", loadsPrintDigitOnFromSmalltalkSource},
         TestCase{"loadsPrintStringFromSmalltalkSource", loadsPrintStringFromSmalltalkSource},
         TestCase{"runsOneReplTurn", runsOneReplTurn},
+        TestCase{"runsSmalltalkReplUntilEof", runsSmalltalkReplUntilEof},
         TestCase{"distinguishesUnaryAndKeywordPrintDigitSelectors", distinguishesUnaryAndKeywordPrintDigitSelectors},
         TestCase{"resolvesLocalsBeforeBootstrapClassNames", resolvesLocalsBeforeBootstrapClassNames},
         TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},

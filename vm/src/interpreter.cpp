@@ -111,7 +111,7 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
         const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
         const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
-                                         sendArguments, input, output);
+                                         sendArguments, input, output, *target);
 
         // The argument view borrows the caller's stack. Run the fallback before shrinking it.
         // Keeping the result in the receiver's slot preserves all older stack entries.

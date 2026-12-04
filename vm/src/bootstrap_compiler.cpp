@@ -203,6 +203,8 @@ struct CompiledBootstrapMethod {
 
 CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
     constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
+    source = trim(source);
+    const auto methodSource = source;
     const auto selectorName = readIdentifier(source);
     if (selectorName.empty()) {
         throw std::runtime_error(invalidMethod);
@@ -261,6 +263,13 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     const auto emitLocal = [&](std::string_view name) {
         emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
     };
+    const auto emitVariable = [&](std::string_view name) {
+        if (argumentCount == 1 && name == argument) {
+            bytecodes.push_back(encode(Opcode::pushTemporary));
+        } else {
+            emitLocal(name);
+        }
+    };
     const auto emitIntegerLiteral = [&](std::string_view literal) {
         const auto value = parseSmallInteger(literal);
         const auto index = appendLiteral({});
@@ -282,6 +291,12 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         emitLocal(readIdentifier(text));
         emitSend(bytecodes, objectLiteral(objects.nextPutByteSelector), 1);
     };
+    using SelectorBinding = std::pair<std::string_view, Oop>;
+    const std::array unaryLocalSelectors{
+        SelectorBinding{"contents", objects.contentsSelector},
+        SelectorBinding{"evaluate", objects.evaluateSelector},
+        SelectorBinding{"printString", objects.printStringSelector},
+    };
     const auto emitExpression = [&](std::string_view& text, std::string_view name) {
         if (name.empty()) {
             if (text.empty()) {
@@ -302,6 +317,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             } else if (selector == "printDigitOn" && consumePrefix(text, ":")) {
                 emitLocal(readIdentifier(text));
                 emitSend(bytecodes, objectLiteral(objects.printDigitOnSelector), 1);
+            } else if (selector == "writeString" && consumePrefix(text, ":")) {
+                emitVariable(readIdentifier(text));
+                emitSend(bytecodes, objectLiteral(objects.writeStringSelector), 1);
             } else {
                 throw std::runtime_error(invalidMethod);
             }
@@ -332,9 +350,15 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
                 emitAddition(text);
             } else {
                 auto tail = text;
-                if (readIdentifier(tail) == "contents") {
+                const auto selector = readIdentifier(tail);
+                const auto unary = std::ranges::find(unaryLocalSelectors, selector, &SelectorBinding::first);
+                if (unary != unaryLocalSelectors.end()) {
                     text = tail;
-                    emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
+                    emitSend(bytecodes, objectLiteral(unary->second), 0);
+                } else if (selector == "readLineFrom" && consumePrefix(tail, ":")) {
+                    text = tail;
+                    emitVariable(readIdentifier(text));
+                    emitSend(bytecodes, objectLiteral(objects.readLineFromSelector), 1);
                 }
             }
         }
@@ -472,8 +496,16 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     for (const auto& [index, value] : integerLiterals) {
         literals[index] = heap.newSmallInteger(objects.smallIntegerClass, value);
     }
-    // Methods loaded later must send the same selector to the SmallInteger class.
-    const auto selector = selectorName == "printDigitOn" && argumentCount == 1 ? objects.printDigitOnSelector : Oop{};
+    // Methods that call one another share the selector supplied by the bootstrap.
+    const std::array installedSelectors{
+        SelectorBinding{"printDigitOn:", objects.printDigitOnSelector},
+        SelectorBinding{"readLineFrom:", objects.readLineFromSelector},
+        SelectorBinding{"printString", objects.printStringSelector},
+        SelectorBinding{"writeString:", objects.writeStringSelector},
+    };
+    const auto spelling = methodSource.substr(0, selectorName.size() + argumentCount);
+    const auto binding = std::ranges::find(installedSelectors, spelling, &SelectorBinding::first);
+    const auto selector = binding == installedSelectors.end() ? Oop{} : binding->second;
     return {heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + argumentCount), selector};
 }
 

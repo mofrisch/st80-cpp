@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -414,6 +415,62 @@ void rejectsInvalidStringSizeInvocation() {
     }, "String size requires a mutable heap");
 }
 
+void evaluatesBootstrapExpressionsFromStrings() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    static_cast<void>(st80::bootstrap(heap)); // The original evaluate method retains its selector bindings.
+    constexpr std::array cases{
+        std::pair{"1 + 2", std::optional{3}},
+        std::pair{"42 yourself", std::optional{42}},
+        std::pair{"true ifTrue: [ 42 ]", std::optional{42}},
+        std::pair{"false ifTrue: [ 42 ]", std::optional<int>{}},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto string = heap.newString(objects.stringClass, source);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{string, objects.evaluateSelector}, sendUnaryAndReturn);
+        const auto result = st80::executeMethod(heap, caller);
+        if (expected) {
+            if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != *expected) {
+                throw std::runtime_error("String evaluate must return the SmallInteger produced by the source");
+            }
+        } else if (result != objects.nilObject) {
+            throw std::runtime_error("String evaluate must preserve the identity of the bootstrapped nil");
+        }
+    }
+}
+
+void rejectsInvalidBootstrapEvaluateInvocation() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto string = heap.newString(objects.stringClass, "1 + 2");
+    constexpr auto evaluate = st80::Primitive::bootstrapEvaluate;
+    const auto method = heap.lookupMethod(objects.stringClass, objects.evaluateSelector);
+    if (!method ||
+        st80::tryPrimitive(heap, &heap, evaluate, string, std::array{objects.nilObject}, nullptr, nullptr, *method) ||
+        st80::tryPrimitive(heap, &heap, evaluate, objects.nilObject, {}, nullptr, nullptr, *method) ||
+        st80::tryPrimitive(heap, &heap, evaluate, string, {})) {
+        throw std::runtime_error("String evaluate requires a String, no arguments, and an installed method");
+    }
+
+    const auto caller = heap.newCompiledMethod({}, std::array{string, objects.evaluateSelector}, sendUnaryAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), caller));
+    }, "String evaluate requires a mutable heap");
+
+    const auto unbound = heap.newCompiledMethod({}, {}, {}, std::to_underlying(evaluate));
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::tryPrimitive(heap, &heap, evaluate, string, {}, nullptr, nullptr, unbound));
+    }, "String evaluate requires bootstrap expression bindings");
+
+    const auto invalid = heap.newString(objects.stringClass, "invalid");
+    const auto invalidCaller = heap.newCompiledMethod(
+        {}, std::array{invalid, objects.evaluateSelector}, sendUnaryAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(heap, invalidCaller));
+    }, "Expected a decimal SmallInteger literal");
+}
+
 void readsUnsignedStringBytes() {
     Heap heap;
     const auto integerClass = heap.newInstance({}, 0);
@@ -620,6 +677,8 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsUnavailableTerminalOutput", rejectsUnavailableTerminalOutput},
         TestCase{"returnsStringSizeAsSmallInteger", returnsStringSizeAsSmallInteger},
         TestCase{"rejectsInvalidStringSizeInvocation", rejectsInvalidStringSizeInvocation},
+        TestCase{"evaluatesBootstrapExpressionsFromStrings", evaluatesBootstrapExpressionsFromStrings},
+        TestCase{"rejectsInvalidBootstrapEvaluateInvocation", rejectsInvalidBootstrapEvaluateInvocation},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
         TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},

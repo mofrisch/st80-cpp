@@ -20,7 +20,8 @@ enum class Primitive : unsigned int {
     byteWriteBufferNextPutByte = 130,
     byteWriteBufferContents = 131,
     terminalOutputNextPutByte = 132,
-    byteWriteBufferNew = 133
+    byteWriteBufferNew = 133,
+    bootstrapEvaluate = 134
 };
 
 struct TerminalInput {
@@ -34,6 +35,7 @@ struct TerminalInput {
                                              Primitive primitive, Oop receiver,
                                              std::span<const Oop> arguments,
                                              const TerminalInput* input = nullptr,
-                                             std::ostream* output = nullptr);
+                                             std::ostream* output = nullptr,
+                                             Oop method = {});
 
 } // namespace st80
