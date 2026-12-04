@@ -31,6 +31,26 @@ void emitTemporary(std::vector<std::byte>& bytecodes, unsigned index,
     bytecodes.insert(bytecodes.end(), {encode(extended), static_cast<std::byte>(0x40 | index)});
 }
 
+void closeWhileTrueLoop(std::vector<std::byte>& bytecodes, std::size_t conditionStart,
+                        std::size_t exitJump) {
+    constexpr std::size_t jumpSize = 2;
+    constexpr std::size_t longJumpBias = 4 * 256;
+    const auto loopEnd = bytecodes.size() + jumpSize;
+    const auto backDistance = loopEnd - conditionStart;
+    if (backDistance > longJumpBias) {
+        throw std::runtime_error("whileTrue: loop exceeds the Blue Book jump range");
+    }
+
+    // Both displacements start after their operands. The forward jump skips the back edge too.
+    const auto exitDistance = loopEnd - (exitJump + jumpSize);
+    bytecodes[exitJump] = encode(Opcode::longJumpIfFalse, static_cast<unsigned>(exitDistance >> 8));
+    bytecodes[exitJump + 1] = static_cast<std::byte>(exitDistance & 0xFF);
+
+    const auto encodedBack = longJumpBias - backDistance;
+    bytecodes.insert(bytecodes.end(), {encode(Opcode::longJump, static_cast<unsigned>(encodedBack >> 8)),
+                                       static_cast<std::byte>(encodedBack & 0xFF)});
+}
+
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(whitespace);
     if (first == std::string_view::npos) {
@@ -172,6 +192,8 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
     }
 
     std::vector<std::byte> bytecodes;
+    std::vector<std::int64_t> loopConstants;
+    constexpr unsigned equalitySelectorSlot = 1;
     const auto localSlot = [&](std::string_view name) {
         const auto found = std::ranges::find(localNames, name);
         if (found == localNames.end()) {
@@ -179,9 +201,9 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         }
         return static_cast<unsigned>(found - localNames.begin()) + 1;
     };
-    const auto emitExpression = [&](std::string_view name) {
+    const auto emitExpression = [&](std::string_view& text, std::string_view name) {
         if (name == argument) {
-            if (readIdentifier(source) != "nextByte") {
+            if (readIdentifier(text) != "nextByte") {
                 throw std::runtime_error(invalidMethod);
             }
             bytecodes.insert(bytecodes.end(), {encode(Opcode::pushTemporary), encode(Opcode::sendUnary)});
@@ -190,16 +212,75 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
     };
 
-    while (true) {
-        const auto returns = consumePrefix(source, "^");
-        const auto name = readIdentifier(source);
-        if (!returns && consumePrefix(source, ":=")) {
+    const auto emitStatement = [&](std::string_view& text, bool returns) {
+        const auto name = readIdentifier(text);
+        if (!returns && consumePrefix(text, ":=")) {
             const auto slot = localSlot(name);
-            emitExpression(readIdentifier(source));
+            const auto value = readIdentifier(text);
+            emitExpression(text, value);
             emitTemporary(bytecodes, slot, Opcode::storeAndPopTemporary, 8, Opcode::extendedStoreAndPop);
         } else {
-            emitExpression(name);
+            emitExpression(text, name);
             bytecodes.push_back(returns ? returnTop : encode(Opcode::popTop));
+        }
+    };
+
+    const auto emitWhileTrue = [&] {
+        constexpr auto invalidLoop = "Expected [temporary = integer] whileTrue: [statements]";
+        constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
+        const auto conditionEnd = source.find(']');
+        if (conditionEnd == std::string_view::npos) {
+            throw std::runtime_error(invalidLoop);
+        }
+        auto condition = source.substr(0, conditionEnd);
+        source.remove_prefix(conditionEnd + 1);
+        const auto name = readIdentifier(condition);
+        if (name.empty() || !consumePrefix(condition, "=") ||
+            !consumePrefix(source, "whileTrue:") || !consumePrefix(source, "[")) {
+            throw std::runtime_error(invalidLoop);
+        }
+
+        const auto bodyEnd = source.find(']');
+        if (bodyEnd == std::string_view::npos) {
+            throw std::runtime_error(invalidBody);
+        }
+        auto body = trim(source.substr(0, bodyEnd));
+        source.remove_prefix(bodyEnd + 1);
+
+        // Keep the existing nextByte selector in slot zero, then reserve a slot for equality.
+        const auto literalIndex = loopConstants.size() + equalitySelectorSlot + 1;
+        if (literalIndex >= 64) {
+            throw std::runtime_error("Too many literals in bootstrap method");
+        }
+        loopConstants.push_back(parseSmallInteger(trim(condition)));
+        const auto conditionStart = bytecodes.size();
+        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
+        if (literalIndex < 32) {
+            bytecodes.push_back(encode(Opcode::pushLiteral, static_cast<unsigned>(literalIndex)));
+        } else {
+            bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush),
+                                               static_cast<std::byte>(0x80 | literalIndex)});
+        }
+        bytecodes.push_back(encode(Opcode::sendOne, equalitySelectorSlot));
+        const auto exitJump = bytecodes.size();
+        bytecodes.resize(exitJump + 2);
+
+        while (!body.empty()) {
+            emitStatement(body, false);
+            if (!consumePrefix(body, ".") && !body.empty()) {
+                throw std::runtime_error(invalidBody);
+            }
+            body = trim(body);
+        }
+        closeWhileTrueLoop(bytecodes, conditionStart, exitJump);
+    };
+
+    while (true) {
+        const auto returns = consumePrefix(source, "^");
+        if (!returns && consumePrefix(source, "[")) {
+            emitWhileTrue();
+        } else {
+            emitStatement(source, returns);
         }
 
         const auto hasPeriod = consumePrefix(source, ".");
@@ -207,8 +288,14 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
             if (!trim(source).empty()) {
                 throw std::runtime_error(invalidMethod);
             }
-            const auto method = heap.newCompiledMethod(
-                {}, std::array{objects.nextByteSelector}, bytecodes, 0, localNames.size() + 1);
+            std::vector literals{objects.nextByteSelector};
+            if (!loopConstants.empty()) {
+                literals.push_back(objects.equalitySelector);
+                for (const auto value : loopConstants) {
+                    literals.push_back(heap.newSmallInteger(objects.smallIntegerClass, value));
+                }
+            }
+            const auto method = heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + 1);
             return installBootstrapMethod(heap, method);
         }
         if (!hasPeriod) {

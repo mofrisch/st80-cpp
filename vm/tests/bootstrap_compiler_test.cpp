@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -262,6 +263,121 @@ void loadsReadByteFromSmalltalkSource() {
     expectInputMethodByte(readSmalltalkSource(ST80_READ_BYTE_SOURCE_PATH), "xy", 120, bytecodes, 'y');
 }
 
+constexpr std::string_view loopMethodStart = "skipXsFrom: input | byte | byte := input nextByte. ";
+constexpr std::array readIntoByte{pushFirstArgument, sendUnary, std::byte{0x69}};
+constexpr std::array returnByte{std::byte{0x11}, returnTop};
+
+void loadsSkipXsFromSmalltalkSource() {
+    const auto source = readSmalltalkSource(ST80_SKIP_XS_SOURCE_PATH);
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, // Read the first byte.
+        std::byte{0x11}, std::byte{0x22}, std::byte{0xE1}, // Send = to the current byte.
+        std::byte{0xAC}, std::byte{0x05}, // Exit past the body and backward jump if false.
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, // Read and store the next byte.
+        std::byte{0xA3}, std::byte{0xF6}, // Jump back ten bytes to recheck the condition.
+        std::byte{0x11}, std::byte{0x7C}, // Return the first non-x byte.
+    };
+    expectInputMethodByte(source, "xxyrest", 121, bytecodes, 'r');
+    expectInputMethodByte(source, "yrest", 121, bytecodes, 'r');
+}
+
+void compilesWhileTrueWithMultipleBodyStatements() {
+    const auto source = std::string{loopMethodStart} +
+        "[ byte = 120 ] whileTrue: [ input nextByte. byte := input nextByte. ]. ^byte";
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69},
+        std::byte{0x11}, std::byte{0x22}, std::byte{0xE1},
+        std::byte{0xAC}, std::byte{0x08},
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x87},
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69},
+        std::byte{0xA3}, std::byte{0xF3},
+        std::byte{0x11}, std::byte{0x7C},
+    };
+    expectInputMethodByte(source, "x?yrest", 121, bytecodes, 'r');
+}
+
+void expectInputMethodRejection(std::string_view source, std::string_view expected) {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    try {
+        static_cast<void>(st80::loadBootstrapMethod(heap, objects, source));
+    } catch (const std::runtime_error& error) {
+        if (std::string_view{error.what()} == expected) {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected the bootstrap compiler to reject the method");
+}
+
+void rejectsMalformedWhileTrueSource() {
+    constexpr auto invalidLoop = "Expected [temporary = integer] whileTrue: [statements]";
+    constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
+    constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
+    constexpr std::array cases{
+        std::pair{"[ = 120 ] whileTrue: []. ^byte", invalidLoop},
+        std::pair{"[ byte + 120 ] whileTrue: []. ^byte", invalidLoop},
+        std::pair{"[ byte = 120", invalidLoop},
+        std::pair{"[ byte = 120 ] whileFalse: []. ^byte", invalidLoop},
+        std::pair{"[ byte = 120 ] whileTrue: input nextByte. ^byte", invalidLoop},
+        std::pair{"[ unknown = 120 ] whileTrue: []. ^byte", invalidMethod},
+        std::pair{"[ byte = nope ] whileTrue: []. ^byte", "Expected a decimal SmallInteger literal"},
+        std::pair{"[ byte = 9223372036854775808 ] whileTrue: []. ^byte", "SmallInteger literal out of range"},
+        std::pair{"[ byte = 120 ] whileTrue: [ input nextByte byte ]. ^byte", invalidBody},
+        std::pair{"[ byte = 120 ] whileTrue: [ input nextByte", invalidBody},
+        std::pair{"[ byte = 120 ] whileTrue: [] ^byte", invalidMethod},
+    };
+    for (const auto& [loop, expected] : cases) {
+        expectInputMethodRejection(std::string{loopMethodStart} + loop, expected);
+    }
+}
+
+void enforcesWhileTrueJumpRange() {
+    constexpr std::array conditionAndExit{
+        std::byte{0x11}, std::byte{0x22}, std::byte{0xE1}, std::byte{0xAF}, std::byte{0xFB},
+    };
+    constexpr std::array discardByte{pushFirstArgument, sendUnary, popTop};
+    constexpr std::array longestBackJump{std::byte{0xA0}, std::byte{0x00}};
+    constexpr std::string_view bodyStatement = "input nextByte. ";
+    auto source = std::string{loopMethodStart} + "[ byte = 120 ] whileTrue: [ ";
+    std::vector<std::byte> bytecodes{readIntoByte.begin(), readIntoByte.end()};
+    bytecodes.insert(bytecodes.end(), conditionAndExit.begin(), conditionAndExit.end());
+
+    // The test, exit, and backward jump take seven bytes, leaving 1017 for the body.
+    for (int statement = 0; statement < 339; ++statement) {
+        source += bodyStatement;
+        bytecodes.insert(bytecodes.end(), discardByte.begin(), discardByte.end());
+    }
+    bytecodes.insert(bytecodes.end(), longestBackJump.begin(), longestBackJump.end());
+    bytecodes.insert(bytecodes.end(), returnByte.begin(), returnByte.end());
+    expectInputMethodByte(source + "]. ^byte", "yrest", 121, bytecodes, 'r');
+    source += bodyStatement;
+    expectInputMethodRejection(source + "]. ^byte", "whileTrue: loop exceeds the Blue Book jump range");
+}
+
+void compilesWhileTrueWithExtendedLiterals() {
+    auto source = std::string{loopMethodStart};
+    std::vector<std::byte> bytecodes{readIntoByte.begin(), readIntoByte.end()};
+    for (unsigned slot = 2; slot < 64; ++slot) {
+        source += "[ byte = " + std::to_string(1000 + slot) + " ] whileTrue: []. ";
+        bytecodes.push_back(std::byte{0x11});
+        if (slot < 32) {
+            bytecodes.push_back(static_cast<std::byte>(0x20 + slot));
+        } else {
+            bytecodes.insert(bytecodes.end(), {std::byte{0x80}, static_cast<std::byte>(0x80 + slot)});
+        }
+        // The extra byte of the extended literal push also lengthens the backward jump.
+        bytecodes.insert(bytecodes.end(), {
+            std::byte{0xE1}, std::byte{0xAC}, std::byte{0x02}, std::byte{0xA3},
+            slot < 32 ? std::byte{0xF9} : std::byte{0xF8},
+        });
+    }
+    bytecodes.insert(bytecodes.end(), returnByte.begin(), returnByte.end());
+    expectInputMethodByte(source + "^byte", "yrest", 121, bytecodes, 'r');
+    expectInputMethodRejection(source + "[ byte = 1064 ] whileTrue: []. ^byte",
+                               "Too many literals in bootstrap method");
+}
+
 void compilesExtendedTemporaryAccess() {
     constexpr std::array bytecodes{
         std::byte{0x10}, std::byte{0xD0}, std::byte{0x82}, std::byte{0x50},
@@ -345,6 +461,11 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsSecondByteFromSmalltalkSource", loadsSecondByteFromSmalltalkSource},
         TestCase{"compilesThreeInputStatements", compilesThreeInputStatements},
         TestCase{"loadsReadByteFromSmalltalkSource", loadsReadByteFromSmalltalkSource},
+        TestCase{"loadsSkipXsFromSmalltalkSource", loadsSkipXsFromSmalltalkSource},
+        TestCase{"compilesWhileTrueWithMultipleBodyStatements", compilesWhileTrueWithMultipleBodyStatements},
+        TestCase{"rejectsMalformedWhileTrueSource", rejectsMalformedWhileTrueSource},
+        TestCase{"enforcesWhileTrueJumpRange", enforcesWhileTrueJumpRange},
+        TestCase{"compilesWhileTrueWithExtendedLiterals", compilesWhileTrueWithExtendedLiterals},
         TestCase{"compilesExtendedTemporaryAccess", compilesExtendedTemporaryAccess},
         TestCase{"rejectsInvalidBootstrapMethodSource", rejectsInvalidBootstrapMethodSource},
         TestCase{"rejectsInvalidTemporaryDeclarations", rejectsInvalidTemporaryDeclarations},

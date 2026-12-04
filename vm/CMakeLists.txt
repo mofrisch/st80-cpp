@@ -36,7 +36,8 @@ if(BUILD_TESTING)
     target_compile_definitions(st80_bootstrap_compiler_test PRIVATE
         ST80_SCANNER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/firstByteOf.st"
         ST80_SECOND_BYTE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/secondByteFrom.st"
-        ST80_READ_BYTE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/readByteFrom.st")
+        ST80_READ_BYTE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/readByteFrom.st"
+        ST80_SKIP_XS_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/skipXsFrom.st")
 
     # CTest needs a fixed include path. Multi-config builds have separate test executables.
     set(vm_test_include "${CMAKE_CURRENT_BINARY_DIR}/vm-tests.cmake")
