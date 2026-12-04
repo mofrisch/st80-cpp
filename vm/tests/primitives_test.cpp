@@ -304,6 +304,73 @@ void rejectsInvalidNextByteInvocation() {
     }
 }
 
+st80::Oop makeTerminalWriteCaller(Heap& heap, const st80::BootstrapObjects& objects, st80::Oop byte) {
+    return heap.newCompiledMethod(
+        {}, std::array{objects.standardOutput, byte, objects.nextPutByteSelector}, sendOneAndReturn);
+}
+
+void writesBytesToStandardOutput() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{std::array{51, 10}, std::string_view{"3\n"}},
+        std::pair{std::array{0, 255}, std::string_view{"\0\xff", 2}},
+    };
+
+    for (const auto& [values, expected] : cases) {
+        std::ostringstream output;
+        for (const auto value : values) {
+            const auto byte = heap.newSmallInteger(objects.smallIntegerClass, value);
+            const auto caller = makeTerminalWriteCaller(heap, objects, byte);
+            if (st80::executeMethod(heap, caller, output) != byte) {
+                throw std::runtime_error("Terminal nextPutByte: must return the original byte Oop");
+            }
+        }
+        if (output.str() != expected) {
+            throw std::runtime_error("Terminal nextPutByte: must write the exact bytes in order");
+        }
+    }
+}
+
+void rejectsInvalidTerminalWriteOperands() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    std::ostringstream output;
+    constexpr auto writeByte = st80::Primitive::terminalOutputNextPutByte;
+    if (st80::tryPrimitive(heap, &heap, writeByte, objects.standardOutput, {}, nullptr, &output) ||
+        st80::tryPrimitive(heap, &heap, writeByte, objects.standardOutput,
+                           std::array{objects.nilObject}, nullptr, &output)) {
+        throw std::runtime_error("Terminal nextPutByte: must decline invalid arity and non-integer arguments");
+    }
+
+    for (const auto value : {-1, 256}) {
+        const auto byte = heap.newSmallInteger(objects.smallIntegerClass, value);
+        const auto caller = makeTerminalWriteCaller(heap, objects, byte);
+        expectPrimitiveError<std::out_of_range>([&] {
+            static_cast<void>(st80::executeMethod(heap, caller, output));
+        }, "nextPutByte: requires a byte from 0 to 255");
+    }
+    if (!output.str().empty()) {
+        throw std::runtime_error("Rejected terminal writes must leave the output untouched");
+    }
+}
+
+void rejectsUnavailableTerminalOutput() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto byte = heap.newSmallInteger(objects.smallIntegerClass, 51);
+    const auto caller = makeTerminalWriteCaller(heap, objects, byte);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(heap, caller));
+    }, "nextPutByte: requires an output stream");
+
+    std::ostringstream output;
+    output.setstate(std::ios::badbit);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(heap, caller, output));
+    }, "nextPutByte: failed to write to the output stream");
+}
+
 void readsUnsignedStringBytes() {
     Heap heap;
     const auto integerClass = heap.newInstance({}, 0);
@@ -470,6 +537,9 @@ int main(int argc, char* argv[]) {
         TestCase{"detectsLineFeedBySmallIntegerEquality", detectsLineFeedBySmallIntegerEquality},
         TestCase{"rejectsNextByteOnFailedInput", rejectsNextByteOnFailedInput},
         TestCase{"rejectsInvalidNextByteInvocation", rejectsInvalidNextByteInvocation},
+        TestCase{"writesBytesToStandardOutput", writesBytesToStandardOutput},
+        TestCase{"rejectsInvalidTerminalWriteOperands", rejectsInvalidTerminalWriteOperands},
+        TestCase{"rejectsUnavailableTerminalOutput", rejectsUnavailableTerminalOutput},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
         TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},

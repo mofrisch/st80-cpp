@@ -20,6 +20,7 @@ struct BootstrapObjects {
     Oop byteWriteBufferClass;
     Oop nextPutByteSelector;
     Oop contentsSelector;
+    Oop standardOutput;
 };
 
 // Installs the initial objects and methods. The returned handles belong to this heap.

@@ -372,6 +372,26 @@ void passesTerminalInputToNestedSend() {
     }
 }
 
+void passesTerminalStreamsToNestedSends() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto selector = heap.newInstance({}, 0);
+    constexpr std::array code{pushReceiver, literalAt(0), sendUnaryAt(1), sendOneAt(2), returnTop};
+    const auto method = heap.newCompiledMethod(
+        {}, std::array{objects.standardInput, objects.nextByteSelector, objects.nextPutByteSelector}, code);
+    heap.installMethod(heap.classOf(objects.standardOutput), selector, method);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{objects.standardOutput, selector}, sendUnaryAndReturn);
+
+    std::istringstream stream{"xy"};
+    const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
+    std::ostringstream output;
+    const auto result = st80::executeMethod(heap, caller, input, output);
+    if (heap.smallIntegerValue(result) != 'x' || output.str() != "x" || stream.peek() != 'y') {
+        throw std::runtime_error("Nested sends must share the caller's input and output streams");
+    }
+}
+
 void readsUntilLineFeedOrEndOfInput() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -573,6 +593,7 @@ int main(int argc, char* argv[]) {
         TestCase{"sendsWithExtendedSelectorIndices", sendsWithExtendedSelectorIndices},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
         TestCase{"passesTerminalInputToNestedSend", passesTerminalInputToNestedSend},
+        TestCase{"passesTerminalStreamsToNestedSends", passesTerminalStreamsToNestedSends},
         TestCase{"readsUntilLineFeedOrEndOfInput", readsUntilLineFeedOrEndOfInput},
         TestCase{"valueReturnsEachReceiversFirstField", valueReturnsEachReceiversFirstField},
         TestCase{"rejectsInvalidFieldAccess", rejectsInvalidFieldAccess},

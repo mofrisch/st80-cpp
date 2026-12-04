@@ -3,14 +3,26 @@
 #include <cstdint>
 #include <istream>
 #include <limits>
+#include <ostream>
 #include <stdexcept>
 #include <utility>
 
 namespace st80 {
+namespace {
+
+unsigned char checkedByte(const Heap& heap, Oop argument) {
+    const auto byte = heap.smallIntegerValue(argument);
+    if (byte < 0 || byte > 255) {
+        throw std::out_of_range("nextPutByte: requires a byte from 0 to 255");
+    }
+    return static_cast<unsigned char>(byte);
+}
+
+} // namespace
 
 std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitive primitive,
                                Oop receiver, std::span<const Oop> arguments,
-                               const TerminalInput* input) {
+                               const TerminalInput* input, std::ostream* output) {
     switch (primitive) {
     case Primitive::objectIdentity:
         if (arguments.size() == 1) {
@@ -97,10 +109,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             throw std::runtime_error("nextPutByte: requires a mutable heap");
         }
 
-        const auto byte = heap.smallIntegerValue(arguments.front());
-        if (byte < 0 || byte > 255) {
-            throw std::out_of_range("nextPutByte: requires a byte from 0 to 255");
-        }
+        const auto byte = checkedByte(heap, arguments.front());
         allocationHeap->appendByte(receiver, static_cast<std::byte>(byte));
         return arguments.front();
     }
@@ -112,6 +121,20 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             throw std::runtime_error("ByteWriteBuffer contents requires a mutable heap");
         }
         return allocationHeap->byteWriteBufferContents(receiver);
+    case Primitive::terminalOutputNextPutByte: {
+        if (arguments.size() != 1 || !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        if (output == nullptr) {
+            throw std::runtime_error("nextPutByte: requires an output stream");
+        }
+
+        const auto byte = checkedByte(heap, arguments.front());
+        if (!output->put(static_cast<char>(byte))) {
+            throw std::runtime_error("nextPutByte: failed to write to the output stream");
+        }
+        return arguments.front();
+    }
     case Primitive::none:
     default:
         return std::nullopt;

@@ -17,7 +17,8 @@ enum class Primitive : unsigned int {
     nextByte = 128, // First implementation-private index in the Blue Book.
     stringByteAt = 129,
     byteWriteBufferNextPutByte = 130,
-    byteWriteBufferContents = 131
+    byteWriteBufferContents = 131,
+    terminalOutputNextPutByte = 132
 };
 
 struct TerminalInput {
@@ -30,6 +31,7 @@ struct TerminalInput {
 [[nodiscard]] std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap,
                                              Primitive primitive, Oop receiver,
                                              std::span<const Oop> arguments,
-                                             const TerminalInput* input = nullptr);
+                                             const TerminalInput* input = nullptr,
+                                             std::ostream* output = nullptr);
 
 } // namespace st80

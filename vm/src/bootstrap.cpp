@@ -72,6 +72,12 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::byteWriteBufferContents));
     heap.installMethod(byteWriteBufferClass, contentsSelector, contentsMethod);
 
+    const auto terminalOutputClass = heap.newInstance({}, 0);
+    const auto standardOutput = heap.newInstance(terminalOutputClass, 0);
+    const auto outputNextPutByteMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::terminalOutputNextPutByte));
+    heap.installMethod(terminalOutputClass, nextPutByteSelector, outputNextPutByteMethod);
+
     return {
         .smallIntegerClass = smallIntegerClass,
         .yourselfSelector = yourselfSelector,
@@ -88,6 +94,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .byteWriteBufferClass = byteWriteBufferClass,
         .nextPutByteSelector = nextPutByteSelector,
         .contentsSelector = contentsSelector,
+        .standardOutput = standardOutput,
     };
 }
 

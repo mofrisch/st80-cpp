@@ -2,6 +2,8 @@
 
 #include "heap.hpp"
 
+#include <iosfwd>
+
 namespace st80 {
 
 struct TerminalInput;
@@ -34,5 +36,8 @@ enum class Opcode : unsigned char {
 [[nodiscard]] Oop executeMethod(const Heap& heap, Oop method);
 // Supplies the input stream plus the bootstrapped SmallInteger class and nil from this heap.
 [[nodiscard]] Oop executeMethod(Heap& heap, Oop method, const TerminalInput& input);
+// Supplies the output stream for sends to standardOutput, with optional terminal input.
+[[nodiscard]] Oop executeMethod(Heap& heap, Oop method, std::ostream& output);
+[[nodiscard]] Oop executeMethod(Heap& heap, Oop method, const TerminalInput& input, std::ostream& output);
 
 } // namespace st80

@@ -17,7 +17,7 @@ bool inOpcodeRange(std::size_t opcode, Opcode start, std::size_t size) {
 }
 
 Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* input,
-                  Oop method, Oop receiver,
+                  std::ostream* output, Oop method, Oop receiver,
                   std::span<const Oop> arguments) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
@@ -111,12 +111,12 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
         const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
         const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
-                                         sendArguments, input);
+                                         sendArguments, input, output);
 
         // The argument view borrows the caller's stack. Run the fallback before shrinking it.
         // Keeping the result in the receiver's slot preserves all older stack entries.
         stack[receiverIndex] = result ? *result
-            : executeMethod(heap, allocationHeap, input, *target, sendReceiver, sendArguments);
+            : executeMethod(heap, allocationHeap, input, output, *target, sendReceiver, sendArguments);
         stack.resize(receiverIndex + 1);
     };
 
@@ -233,15 +233,23 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
 } // namespace
 
 Oop executeMethod(Heap& heap, Oop method) {
-    return executeMethod(heap, &heap, nullptr, method, {}, {});
+    return executeMethod(heap, &heap, nullptr, nullptr, method, {}, {});
 }
 
 Oop executeMethod(const Heap& heap, Oop method) {
-    return executeMethod(heap, nullptr, nullptr, method, {}, {});
+    return executeMethod(heap, nullptr, nullptr, nullptr, method, {}, {});
 }
 
 Oop executeMethod(Heap& heap, Oop method, const TerminalInput& input) {
-    return executeMethod(heap, &heap, &input, method, {}, {});
+    return executeMethod(heap, &heap, &input, nullptr, method, {}, {});
+}
+
+Oop executeMethod(Heap& heap, Oop method, std::ostream& output) {
+    return executeMethod(heap, &heap, nullptr, &output, method, {}, {});
+}
+
+Oop executeMethod(Heap& heap, Oop method, const TerminalInput& input, std::ostream& output) {
+    return executeMethod(heap, &heap, &input, &output, method, {}, {});
 }
 
 } // namespace st80
