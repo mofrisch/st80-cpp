@@ -35,6 +35,9 @@ public:
 
     [[nodiscard]] Oop newInstance(Oop klass, std::size_t fieldCount);
 
+    [[nodiscard]] Oop newBoolean(Oop klass, bool value);
+    [[nodiscard]] std::optional<bool> asBoolean(Oop object) const;
+
     [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
     [[nodiscard]] bool isSmallInteger(Oop object) const;
     [[nodiscard]] std::int64_t smallIntegerValue(Oop object) const;
@@ -64,11 +67,11 @@ public:
     [[nodiscard]] std::span<const std::byte> bytecodes(Oop method) const;
 
 private:
-    enum class Format { instance, compiledMethod, smallInteger, string };
+    enum class Format { instance, compiledMethod, smallInteger, string, boolean };
 
     // Every block starts with this header, followed by Oop slots and then a byte payload.
     // Slots hold instance fields or method literals. Align the header for the slots that follow.
-    // The byte payload holds method bytecodes, an integer value, or string bytes.
+    // The byte payload holds method bytecodes, scalar values, or string bytes.
     struct alignas(Oop) Header {
         Oop klass;
         Format format;

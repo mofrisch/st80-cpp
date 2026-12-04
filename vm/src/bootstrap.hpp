@@ -8,9 +8,14 @@ struct BootstrapObjects {
     Oop smallIntegerClass;
     Oop yourselfSelector;
     Oop additionSelector;
+    Oop nilObject;
+    Oop trueObject;
+    Oop falseObject;
+    Oop standardInput;
+    Oop nextByteSelector;
 };
 
-// Installs the initial class and methods. The returned handles belong to this heap.
+// Installs the initial objects and methods. The returned handles belong to this heap.
 [[nodiscard]] BootstrapObjects bootstrap(Heap& heap);
 
 } // namespace st80

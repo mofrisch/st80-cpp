@@ -1,13 +1,15 @@
 #include "primitives.hpp"
 
 #include <cstdint>
+#include <istream>
 #include <limits>
 #include <stdexcept>
 
 namespace st80 {
 
 std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitive primitive,
-                               Oop receiver, std::span<const Oop> arguments) {
+                               Oop receiver, std::span<const Oop> arguments,
+                               const TerminalInput* input) {
     switch (primitive) {
     case Primitive::objectClass:
         if (arguments.empty()) {
@@ -32,6 +34,25 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             throw std::overflow_error("SmallInteger addition overflow");
         }
         return allocationHeap->newSmallInteger(heap.classOf(receiver), left + right);
+    }
+    case Primitive::nextByte: {
+        if (!arguments.empty()) {
+            return std::nullopt;
+        }
+        if (input == nullptr || allocationHeap == nullptr) {
+            throw std::runtime_error("nextByte requires a mutable heap and an input stream");
+        }
+
+        using Traits = std::istream::traits_type;
+        const auto value = input->stream.get();
+        if (!Traits::eq_int_type(value, Traits::eof())) {
+            const auto byte = static_cast<unsigned char>(Traits::to_char_type(value));
+            return allocationHeap->newSmallInteger(input->smallIntegerClass, byte);
+        }
+        if (input->stream.eof() && !input->stream.bad()) {
+            return input->nilObject;
+        }
+        throw std::runtime_error("nextByte failed to read from the input stream");
     }
     case Primitive::none:
     default:

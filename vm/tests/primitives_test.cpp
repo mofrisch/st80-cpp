@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -115,6 +116,89 @@ void acceptsSmallIntegerAdditionAtBothBounds() {
     }
 }
 
+st80::Oop makeNextByteCaller(Heap& heap, const st80::BootstrapObjects& objects) {
+    return heap.newCompiledMethod(
+        {}, std::array{objects.standardInput, objects.nextByteSelector}, sendUnaryAndReturn);
+}
+
+template <typename Operation>
+void expectNextByteError(Operation operation, std::string_view expected) {
+    try {
+        operation();
+    } catch (const std::runtime_error& error) {
+        if (error.what() == expected) {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected nextByte to report: " + std::string{expected});
+}
+
+void readsBytesAndReturnsNilAtEndOfInput() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = makeNextByteCaller(heap, objects);
+    const std::string bytes{'1', ' ', '+', ' ', '2', '\n', '\n', '\0', '\xff'};
+    std::istringstream input{bytes};
+    const st80::TerminalInput terminalInput{input, objects.smallIntegerClass, objects.nilObject};
+
+    for (const auto byte : bytes) {
+        const auto result = st80::executeMethod(heap, caller, terminalInput);
+        if (heap.classOf(result) != objects.smallIntegerClass ||
+            heap.smallIntegerValue(result) != static_cast<unsigned char>(byte)) {
+            throw std::runtime_error("nextByte must preserve the byte value in a SmallInteger");
+        }
+    }
+
+    const auto end = st80::executeMethod(heap, caller, terminalInput);
+    if (objects.nilObject == st80::Oop{} || end != objects.nilObject) {
+        throw std::runtime_error("nextByte must return the bootstrap nil object at end of input");
+    }
+}
+
+void rejectsNextByteOnFailedInput() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = makeNextByteCaller(heap, objects);
+    const std::array states{std::ios::failbit, std::ios::badbit | std::ios::eofbit};
+
+    for (const auto state : states) {
+        std::istringstream input;
+        input.setstate(state);
+        const st80::TerminalInput terminalInput{input, objects.smallIntegerClass, objects.nilObject};
+        expectNextByteError([&] {
+            static_cast<void>(st80::executeMethod(heap, caller, terminalInput));
+        }, "nextByte failed to read from the input stream");
+    }
+}
+
+void rejectsInvalidNextByteInvocation() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = makeNextByteCaller(heap, objects);
+    std::istringstream input{"1 + 2\n"};
+    const st80::TerminalInput terminalInput{input, objects.smallIntegerClass, objects.nilObject};
+    constexpr auto nextByte = st80::Primitive::nextByte;
+    constexpr auto message = "nextByte requires a mutable heap and an input stream";
+
+    if (st80::tryPrimitive(heap, &heap, nextByte, objects.standardInput,
+                           std::array{objects.nilObject}, &terminalInput)) {
+        throw std::runtime_error("nextByte must decline an incorrect argument count");
+    }
+
+    expectNextByteError([&] {
+        static_cast<void>(st80::executeMethod(heap, caller));
+    }, message);
+    expectNextByteError([&] {
+        static_cast<void>(st80::tryPrimitive(
+            heap, nullptr, nextByte, objects.standardInput, {}, &terminalInput));
+    }, message);
+
+    if (input.peek() != '1') {
+        throw std::runtime_error("A rejected nextByte invocation must leave the input untouched");
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -126,6 +210,9 @@ int main(int argc, char* argv[]) {
                  declinesSmallIntegerAdditionForInvalidOperands},
         TestCase{"rejectsSmallIntegerAdditionOnReadOnlyHeap", rejectsSmallIntegerAdditionOnReadOnlyHeap},
         TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
+        TestCase{"readsBytesAndReturnsNilAtEndOfInput", readsBytesAndReturnsNilAtEndOfInput},
+        TestCase{"rejectsNextByteOnFailedInput", rejectsNextByteOnFailedInput},
+        TestCase{"rejectsInvalidNextByteInvocation", rejectsInvalidNextByteInvocation},
     };
     return st80::test::runTests(argc, argv, cases);
 }

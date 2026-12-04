@@ -24,7 +24,29 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::smallIntegerAdd));
     heap.installMethod(smallIntegerClass, additionSelector, additionMethod);
 
-    return {smallIntegerClass, yourselfSelector, additionSelector};
+    const auto undefinedObjectClass = heap.newInstance({}, 0);
+    const auto nilObject = heap.newInstance(undefinedObjectClass, 0);
+    const auto trueClass = heap.newInstance({}, 0);
+    const auto falseClass = heap.newInstance({}, 0);
+    const auto trueObject = heap.newBoolean(trueClass, true);
+    const auto falseObject = heap.newBoolean(falseClass, false);
+    const auto terminalInputClass = heap.newInstance({}, 0);
+    const auto standardInput = heap.newInstance(terminalInputClass, 0);
+    const auto nextByteSelector = heap.newInstance({}, 0);
+    const auto nextByteMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::nextByte));
+    heap.installMethod(terminalInputClass, nextByteSelector, nextByteMethod);
+
+    return {
+        .smallIntegerClass = smallIntegerClass,
+        .yourselfSelector = yourselfSelector,
+        .additionSelector = additionSelector,
+        .nilObject = nilObject,
+        .trueObject = trueObject,
+        .falseObject = falseObject,
+        .standardInput = standardInput,
+        .nextByteSelector = nextByteSelector,
+    };
 }
 
 } // namespace st80

@@ -14,6 +14,24 @@ Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
     return Oop(objects_.size());
 }
 
+Oop Heap::newBoolean(Oop klass, bool value) {
+    auto storage = allocate({klass, Format::boolean, 0, 0, 1});
+    bytePayload(storage.get()).front() = static_cast<std::byte>(value);
+    objects_.push_back(std::move(storage));
+    return Oop(objects_.size());
+}
+
+std::optional<bool> Heap::asBoolean(Oop object) const {
+    if (object == Oop{}) {
+        return std::nullopt;
+    }
+    auto* storage = block(object);
+    if (header(storage).format != Format::boolean) {
+        return std::nullopt;
+    }
+    return bytePayload(storage).front() != std::byte{0};
+}
+
 Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
     auto storage = allocate({klass, Format::smallInteger, 0, 0, sizeof(value)});
     std::memcpy(bytePayload(storage.get()).data(), &value, sizeof(value));

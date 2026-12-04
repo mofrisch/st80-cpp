@@ -2,6 +2,7 @@
 
 #include "heap.hpp"
 
+#include <iosfwd>
 #include <optional>
 #include <span>
 
@@ -10,12 +11,20 @@ namespace st80 {
 enum class Primitive : unsigned int {
     none = 0,
     smallIntegerAdd = 1,
-    objectClass = 111
+    objectClass = 111,
+    nextByte = 128 // First implementation-private index in the Blue Book.
+};
+
+struct TerminalInput {
+    std::istream& stream;
+    Oop smallIntegerClass;
+    Oop nilObject;
 };
 
 // An empty optional requests bytecode fallback. An engaged optional can hold an empty Oop.
 [[nodiscard]] std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap,
                                              Primitive primitive, Oop receiver,
-                                             std::span<const Oop> arguments);
+                                             std::span<const Oop> arguments,
+                                             const TerminalInput* input = nullptr);
 
 } // namespace st80

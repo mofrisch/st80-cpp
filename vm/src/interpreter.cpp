@@ -7,7 +7,8 @@
 namespace st80 {
 namespace {
 
-Oop executeMethod(const Heap& heap, Heap* allocationHeap, Oop method, Oop receiver,
+Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* input,
+                  Oop method, Oop receiver,
                   std::span<const Oop> arguments) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
@@ -52,6 +53,27 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, Oop method, Oop receiv
             stack.push_back(readOperand(heap.fields(receiver), "PushField requires a field index",
                                         "Field index out of range"));
             break;
+        case Opcode::jumpIfFalse: {
+            if (pc == code.size()) {
+                throw std::runtime_error("JumpIfFalse requires a jump offset");
+            }
+            if (stack.empty()) {
+                throw std::runtime_error("JumpIfFalse requires a condition on the stack");
+            }
+            const auto offset = std::to_integer<std::size_t>(code[pc++]);
+            if (offset >= code.size() - pc) {
+                throw std::runtime_error("JumpIfFalse target out of range");
+            }
+            const auto condition = heap.asBoolean(stack.back());
+            if (!condition.has_value()) {
+                throw std::runtime_error("JumpIfFalse requires a Boolean condition");
+            }
+            stack.pop_back();
+            if (!*condition) {
+                pc += offset;
+            }
+            break;
+        }
         case Opcode::sendUnary:
         case Opcode::sendOne: {
             const bool unary = opcode == Opcode::sendUnary;
@@ -73,12 +95,13 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, Oop method, Oop receiv
             }
             const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
             const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
-            const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver, sendArguments);
+            const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
+                                             sendArguments, input);
 
             // The argument view borrows the caller's stack. Run the fallback before shrinking it.
             // Keeping the result in the receiver's slot preserves all older stack entries.
             stack[receiverIndex] = result ? *result
-                : executeMethod(heap, allocationHeap, *target, sendReceiver, sendArguments);
+                : executeMethod(heap, allocationHeap, input, *target, sendReceiver, sendArguments);
             stack.resize(receiverIndex + 1);
             break;
         }
@@ -98,11 +121,15 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, Oop method, Oop receiv
 } // namespace
 
 Oop executeMethod(Heap& heap, Oop method) {
-    return executeMethod(heap, &heap, method, {}, {});
+    return executeMethod(heap, &heap, nullptr, method, {}, {});
 }
 
 Oop executeMethod(const Heap& heap, Oop method) {
-    return executeMethod(heap, nullptr, method, {}, {});
+    return executeMethod(heap, nullptr, nullptr, method, {}, {});
+}
+
+Oop executeMethod(Heap& heap, Oop method, const TerminalInput& input) {
+    return executeMethod(heap, &heap, &input, method, {}, {});
 }
 
 } // namespace st80

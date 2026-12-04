@@ -1,9 +1,11 @@
+#include "bootstrap.hpp"
 #include "interpreter.hpp"
 #include "interpreter_test_support.hpp"
 #include "primitives.hpp"
 #include "test_runner.hpp"
 
 #include <array>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -26,6 +28,7 @@ using st80::test::sendUnaryAndReturn;
 constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
 constexpr auto pushReceiver = static_cast<std::byte>(Opcode::pushReceiver);
 constexpr auto pushField = static_cast<std::byte>(Opcode::pushField);
+constexpr auto jumpIfFalse = static_cast<std::byte>(Opcode::jumpIfFalse);
 
 constexpr std::array returnArgument{pushArgument, std::byte{0}, returnTop};
 constexpr std::array returnReceiver{pushReceiver, returnTop};
@@ -54,6 +57,58 @@ void returnsTopLiteral() {
     const auto method = heap.newCompiledMethod({}, std::array{first, second}, code);
 
     expectResult(heap, method, second, "Expected the last pushed literal");
+}
+
+void jumpsOnlyForFalse() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto trueResult = heap.newInstance({}, 0);
+    const auto falseResult = heap.newInstance({}, 0);
+
+    // The offset skips the three bytes of the fall-through path.
+    const std::array code{
+        pushLiteral, std::byte{0}, jumpIfFalse, std::byte{3},
+        pushLiteral, std::byte{1}, returnTop,
+        pushLiteral, std::byte{2}, returnTop,
+    };
+    const auto trueMethod = heap.newCompiledMethod(
+        {}, std::array{objects.trueObject, trueResult, falseResult}, code);
+    const auto falseMethod = heap.newCompiledMethod(
+        {}, std::array{objects.falseObject, trueResult, falseResult}, code);
+
+    expectResult(heap, trueMethod, trueResult, "A true condition must continue at the next instruction");
+    expectResult(heap, falseMethod, falseResult, "A false condition must jump forward by the offset");
+}
+
+void consumesConditionalJumpOperand() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto result = heap.newInstance({}, 0);
+    const std::array code{
+        pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
+        jumpIfFalse, std::byte{0}, returnTop,
+    };
+
+    for (const auto condition : std::array{objects.trueObject, objects.falseObject}) {
+        const auto method = heap.newCompiledMethod({}, std::array{result, condition}, code);
+        expectResult(heap, method, result, "JumpIfFalse must pop its condition on either path");
+    }
+}
+
+void rejectsInvalidConditionalJumps() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const std::array jumpToNext{pushLiteral, std::byte{0}, jumpIfFalse, std::byte{0}, returnTop};
+    const std::array jumpToEnd{pushLiteral, std::byte{0}, jumpIfFalse, std::byte{1}, returnTop};
+    const std::array jumpPastEnd{pushLiteral, std::byte{0}, jumpIfFalse, std::byte{2}, returnTop};
+
+    expectFailure(heap, std::array{jumpIfFalse}, "JumpIfFalse requires a jump offset");
+    expectFailure(heap, std::array{jumpIfFalse, std::byte{0}, returnTop},
+                  "JumpIfFalse requires a condition on the stack");
+    expectFailure(heap, jumpToEnd, "JumpIfFalse target out of range", std::array{objects.falseObject});
+    expectFailure(heap, jumpPastEnd, "JumpIfFalse target out of range", std::array{objects.falseObject});
+    expectFailure(heap, jumpToNext, "JumpIfFalse requires a Boolean condition", std::array{objects.nilObject});
+    expectFailure(heap, jumpToNext, "JumpIfFalse requires a Boolean condition", std::array{Oop{}});
 }
 
 void rejectsInvalidEntryBytecode() {
@@ -122,6 +177,24 @@ void yourselfReturnsEachReceiver() {
         const auto caller = heap.newCompiledMethod(
             {}, std::array{receiver, yourselfSelector}, sendUnaryAndReturn);
         expectResult(heap, caller, receiver, "Yourself must return the receiver of each send");
+    }
+}
+
+void passesTerminalInputToNestedSend() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto selector = heap.newInstance({}, 0);
+    const std::array code{pushReceiver, sendUnary, std::byte{0}, returnTop};
+    const auto method = heap.newCompiledMethod({}, std::array{objects.nextByteSelector}, code);
+    heap.installMethod(heap.classOf(objects.standardInput), selector, method);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{objects.standardInput, selector}, sendUnaryAndReturn);
+    std::istringstream stream{"nested input\n"};
+    const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
+
+    const auto byte = st80::executeMethod(heap, caller, input);
+    if (heap.smallIntegerValue(byte) != 'n') {
+        throw std::runtime_error("A nested send must use the caller's terminal input");
     }
 }
 
@@ -232,10 +305,14 @@ int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"returnsTopLiteral", returnsTopLiteral},
+        TestCase{"jumpsOnlyForFalse", jumpsOnlyForFalse},
+        TestCase{"consumesConditionalJumpOperand", consumesConditionalJumpOperand},
+        TestCase{"rejectsInvalidConditionalJumps", rejectsInvalidConditionalJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
+        TestCase{"passesTerminalInputToNestedSend", passesTerminalInputToNestedSend},
         TestCase{"valueReturnsEachReceiversFirstField", valueReturnsEachReceiversFirstField},
         TestCase{"rejectsInvalidFieldAccess", rejectsInvalidFieldAccess},
         TestCase{"passesArgumentToBytecode", passesArgumentToBytecode},
