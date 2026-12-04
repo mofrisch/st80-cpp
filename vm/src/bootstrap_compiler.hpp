@@ -14,8 +14,8 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-// String>>evaluate stores these bindings in its method's literal frame.
-inline constexpr std::array bootstrapExpressionBindings{
+// The bootstrap compiler primitives store these bindings in their method literals.
+inline constexpr std::array bootstrapCompilerBindings{
     &BootstrapObjects::smallIntegerClass,
     &BootstrapObjects::yourselfSelector,
     &BootstrapObjects::classSelector,
@@ -35,6 +35,7 @@ inline constexpr std::array bootstrapExpressionBindings{
     &BootstrapObjects::falseObject,
     &BootstrapObjects::invalidExpression,
     &BootstrapObjects::stringClass,
+    &BootstrapObjects::nextByteSelector,
     &BootstrapObjects::stringAtSelector,
     &BootstrapObjects::byteAtSelector,
     &BootstrapObjects::sizeSelector,

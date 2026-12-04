@@ -772,6 +772,73 @@ void rejectsInvalidBootstrapEvaluateInvocation() {
     }, "String evaluate requires bootstrap expression bindings");
 }
 
+void compilesMethodsInTheReceivingClass() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    st80::loadBootstrapClasses(heap, "Object subclass: #CompileTarget instanceVariableNames: 'stored'.");
+    const auto klass = heap.findClass("CompileTarget").value();
+    const auto compile = heap.findSymbol("compile:").value();
+    const auto basicCompile = heap.findSymbol("basicCompile:").value();
+    const auto compiler = heap.lookupMethod(heap.classOf(klass), basicCompile).value();
+    if (heap.primitiveNumber(compiler) != 148) {
+        throw std::runtime_error("Behavior compile: must use the bootstrap compilation primitive");
+    }
+
+    const auto source = heap.newString(objects.stringClass, "storedValue ^stored");
+    const auto install = heap.newCompiledMethod({}, std::array{klass, source, compile}, sendOneAndReturn);
+    const auto selector = st80::executeMethod(heap, install);
+    if (heap.findSymbol("storedValue") != selector ||
+        !heap.lookupMethod(klass, selector) || heap.lookupMethod(objects.objectClass, selector)) {
+        throw std::runtime_error("Behavior compile: must install on the receiving class and return its selector");
+    }
+
+    const auto receiver = heap.instantiate(klass).value();
+    const auto value = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    heap.fields(receiver).front() = value;
+    const auto read = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    expectResult(heap, read, value, "The compiler must resolve instance variables in the receiving class");
+}
+
+void rejectsInvalidBootstrapCompileInvocations() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto klass = objects.smallIntegerClass;
+    const auto compile = heap.findSymbol("compile:").value();
+    const auto basicCompile = heap.findSymbol("basicCompile:").value();
+    const auto method = heap.lookupMethod(heap.classOf(klass), basicCompile).value();
+    const auto source = heap.newString(objects.stringClass, "probeValue ^1");
+    constexpr auto primitive = st80::Primitive::bootstrapCompileMethod;
+
+    if (st80::tryPrimitive(heap, &heap, primitive, klass, {}, nullptr, nullptr, method) ||
+        st80::tryPrimitive(heap, &heap, primitive, klass, std::array{source, source}, nullptr, nullptr, method) ||
+        st80::tryPrimitive(heap, &heap, primitive, objects.nilObject, std::array{source}, nullptr, nullptr, method) ||
+        st80::tryPrimitive(heap, &heap, primitive, klass, std::array{objects.nilObject}, nullptr, nullptr, method) ||
+        st80::tryPrimitive(heap, &heap, primitive, klass, std::array{source})) {
+        throw std::runtime_error("Behavior compile: requires a class, one String argument, and an installed method");
+    }
+
+    const auto caller = heap.newCompiledMethod({}, std::array{klass, source, compile}, sendOneAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), caller));
+    }, "Behavior compile: requires a mutable heap");
+
+    const auto unbound = heap.newCompiledMethod({}, {}, {}, std::to_underlying(primitive));
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::tryPrimitive(heap, &heap, primitive, klass, std::array{source}, nullptr, nullptr, unbound));
+    }, "Behavior compile: requires bootstrap compiler bindings");
+
+    const auto wrongType = heap.newCompiledMethod({}, std::array{klass, objects.nilObject, compile}, sendOneAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(heap, wrongType));
+    }, "Quelltext muss ein String sein");
+
+    const auto invalid = heap.newString(objects.stringClass, "probeValue ^(self");
+    const auto invalidCaller = heap.newCompiledMethod({}, std::array{klass, invalid, compile}, sendOneAndReturn);
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(heap, invalidCaller));
+    }, "Ungültige Methode: Expected a closing parenthesis");
+}
+
 void returnsInvalidExpressionForRejectedSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -1128,6 +1195,8 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidStringSizeInvocation", rejectsInvalidStringSizeInvocation},
         TestCase{"evaluatesBootstrapExpressionsFromStrings", evaluatesBootstrapExpressionsFromStrings},
         TestCase{"rejectsInvalidBootstrapEvaluateInvocation", rejectsInvalidBootstrapEvaluateInvocation},
+        TestCase{"compilesMethodsInTheReceivingClass", compilesMethodsInTheReceivingClass},
+        TestCase{"rejectsInvalidBootstrapCompileInvocations", rejectsInvalidBootstrapCompileInvocations},
         TestCase{"returnsInvalidExpressionForRejectedSource", returnsInvalidExpressionForRejectedSource},
         TestCase{"propagatesBootstrapEvaluationRuntimeErrors", propagatesBootstrapEvaluationRuntimeErrors},
         TestCase{"returnsSmalltalkErrorsWithTheirOriginalMessage", returnsSmalltalkErrorsWithTheirOriginalMessage},

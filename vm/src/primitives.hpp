@@ -59,7 +59,8 @@ enum class Primitive : unsigned int {
     behaviorInstSize = 144,
     metaclassSoleInstance = 145,
     compiledMethodLiteralAt = 146,
-    compiledMethodBytecodeSize = 147
+    compiledMethodBytecodeSize = 147,
+    bootstrapCompileMethod = 148
 };
 
 struct TerminalInput {

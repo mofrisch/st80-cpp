@@ -11,6 +11,8 @@
 #include <mutex>
 #include <ostream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace st80 {
@@ -26,6 +28,19 @@ public:
 private:
     Oop message_;
 };
+
+BootstrapObjects readCompilerBindings(const Heap& heap, Oop method, const char* invalidBindings) {
+    const auto bindings = heap.literals(method);
+    if (bindings.size() != bootstrapCompilerBindings.size()) {
+        throw std::runtime_error(invalidBindings);
+    }
+
+    BootstrapObjects objects{};
+    for (std::size_t index = 0; index < bindings.size(); ++index) {
+        objects.*bootstrapCompilerBindings[index] = bindings[index];
+    }
+    return objects;
+}
 
 using namespace std::chrono;
 
@@ -564,14 +579,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             throw std::runtime_error("String evaluate requires a mutable heap");
         }
 
-        const auto bindings = heap.literals(method);
-        if (bindings.size() != bootstrapExpressionBindings.size()) {
-            throw std::runtime_error("String evaluate requires bootstrap expression bindings");
-        }
-        BootstrapObjects objects{};
-        for (std::size_t index = 0; index < bindings.size(); ++index) {
-            objects.*bootstrapExpressionBindings[index] = bindings[index];
-        }
+        const auto objects = readCompilerBindings(heap, method, "String evaluate requires bootstrap expression bindings");
         Oop expression;
         try {
             expression = compileBootstrapExpression(*allocationHeap, objects, heap.stringValue(receiver));
@@ -586,6 +594,23 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             const auto result = allocationHeap->instantiate(errorClass).value();
             allocationHeap->fields(result).front() = error.message();
             return result;
+        }
+    }
+    case Primitive::bootstrapCompileMethod: {
+        if (arguments.size() != 1 || !heap.isClass(receiver) || !heap.isString(arguments.front()) ||
+            method == Oop{}) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("Behavior compile: requires a mutable heap");
+        }
+
+        const auto objects = readCompilerBindings(heap, method, "Behavior compile: requires bootstrap compiler bindings");
+        try {
+            return loadBootstrapMethod(*allocationHeap, objects, receiver, heap.stringValue(arguments.front()));
+        } catch (const BootstrapSourceError& error) {
+            const auto text = std::string{"Ungültige Methode: "} + error.what();
+            throw SmalltalkError(allocationHeap->newString(objects.stringClass, text), text);
         }
     }
     case Primitive::none:

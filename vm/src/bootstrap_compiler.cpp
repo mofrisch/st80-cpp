@@ -461,8 +461,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     if (primitive != 0 && trimLeading(source).empty()) {
         std::vector<Oop> bindings;
         // These implementation-private primitives need the bootstrap environment as literal data.
-        if (primitive == std::to_underlying(Primitive::bootstrapEvaluate)) {
-            for (const auto binding : bootstrapExpressionBindings) {
+        if (primitive == std::to_underlying(Primitive::bootstrapEvaluate) ||
+            primitive == std::to_underlying(Primitive::bootstrapCompileMethod)) {
+            for (const auto binding : bootstrapCompilerBindings) {
                 bindings.push_back(objects.*binding);
             }
         } else if (primitive == std::to_underlying(Primitive::byteWriteBufferNew)) {

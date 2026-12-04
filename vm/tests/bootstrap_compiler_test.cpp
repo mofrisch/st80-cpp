@@ -914,6 +914,13 @@ void runsSmalltalkReplUntilEof() {
         std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"42 unbekannt: 1\n42+1",
                   "st80v0.1> Fehler: Nachricht nicht verstanden: unbekannt:\nst80v0.1> 43\nst80v0.1> "},
+        std::pair{"SmallInteger compile: 'doppelt ^self + self'\n"
+                  "21 doppelt\n"
+                  "SmallInteger compile: 'doppelt ^(self + self'\n"
+                  "21 doppelt",
+                  "st80v0.1> doppelt\nst80v0.1> 42\n"
+                  "st80v0.1> Fehler: Ungültige Methode: Expected a closing parenthesis\n"
+                  "st80v0.1> 42\nst80v0.1> "},
         std::pair{"| x | x := 3. x * 14.\n| x | x := 1. (x + .\n"
                   "| x | x := #(16r2A). x first\nx\n4. 7",
                   "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
