@@ -42,6 +42,7 @@ if(BUILD_TESTING)
         ST80_READ_LINE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/readLineFrom.st"
         ST80_WRITE_STRING_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/writeString.st"
         ST80_PRINT_DIGIT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printDigitOn.st"
+        ST80_PRINT_ON_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printOn.st"
         ST80_PRINT_STRING_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printString.st"
         ST80_RUN_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/runFrom.st")
 

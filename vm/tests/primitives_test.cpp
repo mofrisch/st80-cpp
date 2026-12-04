@@ -193,6 +193,80 @@ void expectPrimitiveError(Operation operation, std::string_view expected) {
     throw std::runtime_error("Expected primitive to report: " + std::string{expected});
 }
 
+void dividesSmallIntegersRoundingDown() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto integer = [&](std::int64_t value) { return heap.newSmallInteger(objects.smallIntegerClass, value); };
+    using st80::Primitive;
+    struct DivisionCase {
+        std::int64_t dividend;
+        std::int64_t divisor;
+        std::int64_t quotient;
+        std::int64_t remainder;
+    };
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr std::array cases{
+        DivisionCase{43, 10, 4, 3},
+        DivisionCase{-43, 10, -5, 7},
+        DivisionCase{43, -10, -5, -7},
+        DivisionCase{-43, -10, 4, -3},
+        DivisionCase{10, 10, 1, 0},
+        DivisionCase{minimum, 10, -922337203685477581LL, 2},
+        DivisionCase{1, minimum, -1, minimum + 1},
+    };
+    for (const auto& [dividend, divisor, quotient, remainder] : cases) {
+        const auto receiver = integer(dividend);
+        const std::array arguments{integer(divisor)};
+        const std::array expected{
+            std::pair{Primitive::smallIntegerFloorDivide, quotient},
+            std::pair{Primitive::smallIntegerModulo, remainder},
+        };
+        for (const auto& [primitive, value] : expected) {
+            const auto result = st80::tryPrimitive(heap, &heap, primitive, receiver, arguments);
+            if (!result || heap.classOf(*result) != objects.smallIntegerClass || heap.smallIntegerValue(*result) != value) {
+                throw std::runtime_error("Expected a SmallInteger floor quotient or remainder for " +
+                                         std::to_string(dividend) + " and " + std::to_string(divisor));
+            }
+        }
+    }
+
+    const auto remainder = st80::tryPrimitive(
+        heap, &heap, Primitive::smallIntegerModulo, integer(minimum), std::array{integer(-1)});
+    if (!remainder || heap.smallIntegerValue(*remainder) != 0) {
+        throw std::runtime_error("The minimum SmallInteger is divisible by -1");
+    }
+}
+
+void validatesSmallIntegerDivision() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto integer = [&](std::int64_t value) { return heap.newSmallInteger(objects.smallIntegerClass, value); };
+    const auto receiver = integer(42);
+    const auto zero = integer(0);
+    const auto ordinaryObject = heap.newInstance(objects.smallIntegerClass, 0);
+    using st80::Primitive;
+    for (const auto primitive : {Primitive::smallIntegerFloorDivide, Primitive::smallIntegerModulo}) {
+        if (st80::tryPrimitive(heap, &heap, primitive, receiver, {}) ||
+            st80::tryPrimitive(heap, &heap, primitive, ordinaryObject, std::array{receiver}) ||
+            st80::tryPrimitive(heap, &heap, primitive, receiver, std::array{ordinaryObject})) {
+            throw std::runtime_error("SmallInteger division must decline invalid operands");
+        }
+        expectPrimitiveError([&] {
+            static_cast<void>(st80::tryPrimitive(heap, nullptr, primitive, receiver, std::array{receiver}));
+        }, "SmallInteger division requires a mutable heap");
+        expectPrimitiveError<std::domain_error>([&] {
+            static_cast<void>(st80::tryPrimitive(heap, &heap, primitive, receiver, std::array{zero}));
+        }, "SmallInteger division by zero");
+    }
+
+    const auto minimum = integer(std::numeric_limits<std::int64_t>::min());
+    const auto minusOne = integer(-1);
+    expectPrimitiveError<std::overflow_error>([&] {
+        static_cast<void>(st80::tryPrimitive(
+            heap, &heap, Primitive::smallIntegerFloorDivide, minimum, std::array{minusOne}));
+    }, "SmallInteger floor division overflow");
+}
+
 void readsBytesAndReturnsNilAtEndOfInput() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -667,6 +741,8 @@ int main(int argc, char* argv[]) {
         TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
         TestCase{"declinesSmallIntegerEqualityForInvalidOperands",
                  declinesSmallIntegerEqualityForInvalidOperands},
+        TestCase{"dividesSmallIntegersRoundingDown", dividesSmallIntegersRoundingDown},
+        TestCase{"validatesSmallIntegerDivision", validatesSmallIntegerDivision},
         TestCase{"readsBytesAndReturnsNilAtEndOfInput", readsBytesAndReturnsNilAtEndOfInput},
         TestCase{"detectsEndOfInputByNilIdentity", detectsEndOfInputByNilIdentity},
         TestCase{"detectsLineFeedBySmallIntegerEquality", detectsLineFeedBySmallIntegerEquality},

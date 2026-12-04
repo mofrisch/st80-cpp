@@ -282,20 +282,44 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         text.remove_prefix(literal.size());
         emitIntegerLiteral(literal);
     };
-    const auto emitAddition = [&](std::string_view& text) {
-        const auto selector = objectLiteral(objects.additionSelector);
-        emitNextInteger(text);
-        emitSend(bytecodes, selector, 1);
+    using SelectorBinding = std::pair<std::string_view, Oop>;
+    const std::array arithmeticSelectors{
+        SelectorBinding{"+", objects.additionSelector},
+        SelectorBinding{"//", objects.floorDivideSelector},
+        SelectorBinding{"\\\\", objects.moduloSelector},
+    };
+    const auto emitArithmetic = [&](std::string_view& text) {
+        for (const auto& [spelling, selector] : arithmeticSelectors) {
+            if (consumePrefix(text, spelling)) {
+                const auto index = objectLiteral(selector);
+                emitNextInteger(text);
+                emitSend(bytecodes, index, 1);
+                return true;
+            }
+        }
+        return false;
     };
     const auto emitNextPutByte = [&](std::string_view& text) {
         emitLocal(readIdentifier(text));
         emitSend(bytecodes, objectLiteral(objects.nextPutByteSelector), 1);
     };
-    using SelectorBinding = std::pair<std::string_view, Oop>;
     const std::array unaryLocalSelectors{
         SelectorBinding{"contents", objects.contentsSelector},
         SelectorBinding{"evaluate", objects.evaluateSelector},
         SelectorBinding{"printString", objects.printStringSelector},
+    };
+    const std::array printSelectors{
+        SelectorBinding{"printDigitOn", objects.printDigitOnSelector},
+        SelectorBinding{"printOn", objects.printOnSelector},
+    };
+    const auto emitPrint = [&](std::string_view selector, std::string_view& text) {
+        const auto binding = std::ranges::find(printSelectors, selector, &SelectorBinding::first);
+        if (binding == printSelectors.end() || !consumePrefix(text, ":")) {
+            return false;
+        }
+        emitVariable(readIdentifier(text));
+        emitSend(bytecodes, objectLiteral(binding->second), 1);
+        return true;
     };
     const auto emitExpression = [&](std::string_view& text, std::string_view name) {
         if (name.empty()) {
@@ -305,8 +329,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             emitNextInteger(text);
         } else if (name == "self") {
             bytecodes.push_back(encode(Opcode::pushReceiver));
-            if (consumePrefix(text, "+")) {
-                emitAddition(text);
+            if (emitArithmetic(text)) {
                 return;
             }
             const auto selector = readIdentifier(text);
@@ -314,13 +337,10 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
                 emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
             } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
                 emitNextPutByte(text);
-            } else if (selector == "printDigitOn" && consumePrefix(text, ":")) {
-                emitLocal(readIdentifier(text));
-                emitSend(bytecodes, objectLiteral(objects.printDigitOnSelector), 1);
             } else if (selector == "writeString" && consumePrefix(text, ":")) {
                 emitVariable(readIdentifier(text));
                 emitSend(bytecodes, objectLiteral(objects.writeStringSelector), 1);
-            } else {
+            } else if (!emitPrint(selector, text)) {
                 throw std::runtime_error(invalidMethod);
             }
         } else if (name == argument) {
@@ -346,9 +366,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             emitSend(bytecodes, objectLiteral(objects.newSelector), 0);
         } else {
             emitLocal(name);
-            if (consumePrefix(text, "+")) {
-                emitAddition(text);
-            } else {
+            if (!emitArithmetic(text)) {
                 auto tail = text;
                 const auto selector = readIdentifier(tail);
                 const auto unary = std::ranges::find(unaryLocalSelectors, selector, &SelectorBinding::first);
@@ -359,25 +377,31 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
                     text = tail;
                     emitVariable(readIdentifier(text));
                     emitSend(bytecodes, objectLiteral(objects.readLineFromSelector), 1);
+                } else if (emitPrint(selector, tail)) {
+                    text = tail;
                 }
             }
         }
     };
 
-    const auto emitIntegerComparison = [&](std::string_view name, std::string_view operand) {
-        const auto equalitySelector = objectLiteral(objects.equalitySelector);
-        emitLocal(name);
+    const auto emitIntegerComparison = [&](std::string_view name, std::string_view operand, Oop selector) {
+        const auto index = objectLiteral(selector);
+        if (name == "self") {
+            bytecodes.push_back(encode(Opcode::pushReceiver));
+        } else {
+            emitLocal(name);
+        }
         operand = trim(operand);
         if (std::ranges::find(localNames, operand) != localNames.end()) {
             emitLocal(operand);
         } else {
             emitIntegerLiteral(operand);
         }
-        emitSend(bytecodes, equalitySelector, 1);
+        emitSend(bytecodes, index, 1);
     };
 
     const auto emitGuard = [&](std::string_view& text) {
-        constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = operand) before ifTrue: [^expression]";
+        constexpr auto invalidGuard = "Expected a nil or integer comparison before ifTrue: [^expression]";
         const auto conditionEnd = text.find(')');
         if (conditionEnd == std::string_view::npos) {
             throw std::runtime_error(invalidGuard);
@@ -398,7 +422,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             emitPushLiteral(bytecodes, objectLiteral(objects.nilObject));
             emitSend(bytecodes, objectLiteral(objects.identitySelector), 1);
         } else if (consumePrefix(condition, "=")) {
-            emitIntegerComparison(tested, condition);
+            emitIntegerComparison(tested, condition, objects.equalitySelector);
+        } else if (consumePrefix(condition, "<")) {
+            emitIntegerComparison(tested, condition, objects.lessThanSelector);
         } else {
             throw std::runtime_error(invalidGuard);
         }
@@ -456,7 +482,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             if (name.empty() || !consumePrefix(condition, "=")) {
                 throw std::runtime_error(invalidLoop);
             }
-            emitIntegerComparison(name, condition);
+            emitIntegerComparison(name, condition, objects.equalitySelector);
             exitJump = bytecodes.size();
             bytecodes.resize(*exitJump + 2);
         }
@@ -499,6 +525,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     // Methods that call one another share the selector supplied by the bootstrap.
     const std::array installedSelectors{
         SelectorBinding{"printDigitOn:", objects.printDigitOnSelector},
+        SelectorBinding{"printOn:", objects.printOnSelector},
         SelectorBinding{"readLineFrom:", objects.readLineFromSelector},
         SelectorBinding{"printString", objects.printStringSelector},
         SelectorBinding{"writeString:", objects.writeStringSelector},

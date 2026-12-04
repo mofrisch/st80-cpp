@@ -1,5 +1,5 @@
 printString
     | buffer |
     buffer := ByteWriteBuffer new.
-    self printDigitOn: buffer.
+    self printOn: buffer.
     ^buffer contents

@@ -393,45 +393,60 @@ void loadsPrintDigitOnFromSmalltalkSource() {
     }
 }
 
+void loadIntegerPrintingMethods(Heap& heap, const st80::BootstrapObjects& objects) {
+    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
+                                               readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
+    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
+                                               readSmalltalkSource(ST80_PRINT_ON_SOURCE_PATH)));
+    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
+                                               readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH)));
+}
+
 void loadsPrintStringFromSmalltalkSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
-                                               readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
-    const auto selector = st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
-                                                   readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH));
+    loadIntegerPrintingMethods(heap, objects);
+    const auto selector = objects.printStringSelector;
     const auto method = heap.lookupMethod(objects.smallIntegerClass, selector);
     constexpr std::array bytecodes{
         std::byte{0x21}, std::byte{0xD2}, std::byte{0x68}, // Allocate and store the buffer in temporary zero.
-        std::byte{0x70}, std::byte{0x10}, std::byte{0xE3}, std::byte{0x87}, // Send self printDigitOn: buffer.
+        std::byte{0x70}, std::byte{0x10}, std::byte{0xE3}, std::byte{0x87}, // Send self printOn: buffer.
         std::byte{0x10}, std::byte{0xD4}, std::byte{0x7C}, // Return buffer contents.
     };
     if (!method || heap.temporaryCount(*method) != 1 || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
         throw std::runtime_error("Expected the Blue Book bytecodes for unary SmallInteger printString");
     }
 
-    const auto expression = st80::compileBootstrapExpression(heap, objects, "1 + 2");
-    const auto number = st80::executeMethod(heap, expression);
-    const auto caller = heap.newCompiledMethod({}, std::array{number, selector}, sendUnaryAndReturn);
-    const auto first = st80::executeMethod(heap, caller);
-    const auto second = st80::executeMethod(heap, caller);
-    for (const auto result : {first, second}) {
-        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != "3") {
-            throw std::runtime_error("Each printString send must return a Smalltalk String containing 3");
+    constexpr std::array cases{
+        std::pair{"1 + 2", "3"},
+        std::pair{"0", "0"},
+        std::pair{"9", "9"},
+        std::pair{"10", "10"},
+        std::pair{"42+1", "43"},
+        std::pair{"1002", "1002"},
+        std::pair{"9223372036854775807", "9223372036854775807"},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto expression = st80::compileBootstrapExpression(heap, objects, source);
+        const auto number = st80::executeMethod(heap, expression);
+        const auto caller = heap.newCompiledMethod({}, std::array{number, selector}, sendUnaryAndReturn);
+        const auto first = st80::executeMethod(heap, caller);
+        const auto second = st80::executeMethod(heap, caller);
+        for (const auto result : {first, second}) {
+            if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != expected) {
+                throw std::runtime_error("printString must return the decimal String for " + std::string{source});
+            }
         }
-    }
-    if (first == second) {
-        throw std::runtime_error("Each printString send must produce its own String");
+        if (first == second) {
+            throw std::runtime_error("Each printString send must produce its own String");
+        }
     }
 }
 
 void loadReplMethods(Heap& heap, const st80::BootstrapObjects& objects) {
     static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH)));
-    static_cast<void>(st80::loadBootstrapMethod(
-        heap, objects, objects.smallIntegerClass, readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH)));
-    static_cast<void>(st80::loadBootstrapMethod(
-        heap, objects, objects.smallIntegerClass, readSmalltalkSource(ST80_PRINT_STRING_SOURCE_PATH)));
+    loadIntegerPrintingMethods(heap, objects);
     static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH)));
 }
@@ -484,6 +499,7 @@ void runsSmalltalkReplUntilEof() {
 
     constexpr std::array cases{
         std::pair{"1 + 2\n2 + 3", "3\n5\n"},
+        std::pair{"42+1\n", "43\n"},
         std::pair{"", ""},
     };
     for (const auto& [source, expected] : cases) {
@@ -630,7 +646,7 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
 }
 
 void rejectsMalformedIfTrueNilGuard() {
-    constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = operand) before ifTrue: [^expression]";
+    constexpr auto invalidGuard = "Expected a nil or integer comparison before ifTrue: [^expression]";
     constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     constexpr std::array cases{
         std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},

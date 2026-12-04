@@ -55,6 +55,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
         return allocationHeap->newSmallInteger(heap.classOf(receiver), left + right);
     }
+    case Primitive::smallIntegerLessThan:
     case Primitive::smallIntegerEqual: {
         if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
             !heap.isSmallInteger(arguments.front())) {
@@ -63,7 +64,40 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
 
         const auto left = heap.smallIntegerValue(receiver);
         const auto right = heap.smallIntegerValue(arguments.front());
-        return heap.booleanObject(left == right);
+        return heap.booleanObject(primitive == Primitive::smallIntegerLessThan ? left < right : left == right);
+    }
+    case Primitive::smallIntegerModulo:
+    case Primitive::smallIntegerFloorDivide: {
+        if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("SmallInteger division requires a mutable heap");
+        }
+
+        const auto dividend = heap.smallIntegerValue(receiver);
+        const auto divisor = heap.smallIntegerValue(arguments.front());
+        if (divisor == 0) {
+            throw std::domain_error("SmallInteger division by zero");
+        }
+
+        const auto modulo = primitive == Primitive::smallIntegerModulo;
+        // Both C++ division and remainder overflow for the minimum integer divided by -1.
+        if (dividend == std::numeric_limits<std::int64_t>::min() && divisor == -1) {
+            if (!modulo) {
+                throw std::overflow_error("SmallInteger floor division overflow");
+            }
+            return allocationHeap->newSmallInteger(heap.classOf(receiver), 0);
+        }
+
+        const auto remainder = dividend % divisor;
+        auto value = modulo ? remainder : dividend / divisor;
+        // Smalltalk rounds the quotient down and gives a nonzero remainder the divisor's sign.
+        if (remainder != 0 && (remainder < 0) != (divisor < 0)) {
+            value += modulo ? divisor : -1;
+        }
+        return allocationHeap->newSmallInteger(heap.classOf(receiver), value);
     }
     case Primitive::size:
         if (!arguments.empty() || !heap.isString(receiver)) {

@@ -11,7 +11,10 @@ namespace st80 {
 enum class Primitive : unsigned int {
     none = 0,
     smallIntegerAdd = 1,
+    smallIntegerLessThan = 3,
     smallIntegerEqual = 7,
+    smallIntegerModulo = 11,
+    smallIntegerFloorDivide = 12,
     size = 62,
     objectIdentity = 110,
     objectClass = 111,

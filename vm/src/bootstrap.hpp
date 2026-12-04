@@ -17,6 +17,9 @@ struct BootstrapObjects {
     Oop byteAtSelector;
     Oop identitySelector;
     Oop equalitySelector;
+    Oop lessThanSelector;
+    Oop floorDivideSelector;
+    Oop moduloSelector;
     Oop byteWriteBufferClass;
     Oop nextPutByteSelector;
     Oop contentsSelector;
@@ -24,6 +27,7 @@ struct BootstrapObjects {
     Oop sizeSelector;
     Oop newSelector;
     Oop printDigitOnSelector;
+    Oop printOnSelector;
     Oop readLineFromSelector;
     Oop evaluateSelector;
     Oop printStringSelector;

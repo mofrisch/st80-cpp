@@ -42,6 +42,21 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::smallIntegerEqual));
     heap.installMethod(smallIntegerClass, equalitySelector, equalityMethod);
 
+    const auto lessThanSelector = heap.newInstance({}, 0);
+    const auto lessThanMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::smallIntegerLessThan));
+    heap.installMethod(smallIntegerClass, lessThanSelector, lessThanMethod);
+
+    const auto floorDivideSelector = heap.newInstance({}, 0);
+    const auto floorDivideMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::smallIntegerFloorDivide));
+    heap.installMethod(smallIntegerClass, floorDivideSelector, floorDivideMethod);
+
+    const auto moduloSelector = heap.newInstance({}, 0);
+    const auto moduloMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::smallIntegerModulo));
+    heap.installMethod(smallIntegerClass, moduloSelector, moduloMethod);
+
     const auto identitySelector = heap.newInstance({}, 0);
     const auto identityMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
@@ -111,6 +126,9 @@ BootstrapObjects bootstrap(Heap& heap) {
         .byteAtSelector = byteAtSelector,
         .identitySelector = identitySelector,
         .equalitySelector = equalitySelector,
+        .lessThanSelector = lessThanSelector,
+        .floorDivideSelector = floorDivideSelector,
+        .moduloSelector = moduloSelector,
         .byteWriteBufferClass = byteWriteBufferClass,
         .nextPutByteSelector = nextPutByteSelector,
         .contentsSelector = contentsSelector,
@@ -118,6 +136,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .sizeSelector = sizeSelector,
         .newSelector = newSelector,
         .printDigitOnSelector = heap.newInstance({}, 0),
+        .printOnSelector = heap.newInstance({}, 0),
         .readLineFromSelector = heap.newInstance({}, 0),
         .evaluateSelector = evaluateSelector,
         .printStringSelector = heap.newInstance({}, 0),
