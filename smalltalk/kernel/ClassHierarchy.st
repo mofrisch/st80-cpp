@@ -96,4 +96,5 @@ Path subclass: #Spline.
 Stream subclass: #TerminalInput.
 WriteStream subclass: #TerminalOutput.
 Object subclass: #InvalidExpression.
+Object subclass: #EvaluationError instanceVariableNames: 'message'.
 WriteStream subclass: #ByteWriteBuffer.

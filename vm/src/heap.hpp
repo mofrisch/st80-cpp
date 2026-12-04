@@ -81,6 +81,7 @@ public:
     // Reuses the same immutable Symbol for each spelling within this heap.
     [[nodiscard]] Oop internSymbol(std::string_view spelling);
     [[nodiscard]] std::optional<Oop> findSymbol(std::string_view spelling) const;
+    [[nodiscard]] bool isSymbol(Oop object) const;
     [[nodiscard]] bool isString(Oop object) const;
     // The returned view refers to the heap's own copy and remains valid until heap destruction.
     [[nodiscard]] std::string_view stringValue(Oop object) const;

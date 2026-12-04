@@ -378,23 +378,36 @@ Oop literalConstant(const BootstrapObjects& objects, std::string_view name) {
     return constant == constants.end() ? Oop{} : constant->second;
 }
 
-std::optional<Oop> readBinaryMessage(const Heap& heap, std::string_view& source) {
+std::string_view readBinaryMessage(std::string_view& source) {
     auto tail = source;
     const auto message = readBinarySpelling(tail);
-    if (message.empty()) {
-        return std::nullopt;
-    }
-    auto selector = heap.findSymbol(message);
-    if (!selector && message.size() == 2 && message.back() == '-' &&
+    if (message.size() == 2 && message.back() == '-' &&
         !tail.empty() && tail.front() >= '0' && tail.front() <= '9') {
         // Keep adjacent negative operands accepted by the terminal bootstrap.
-        tail = trimLeading(source).substr(1);
-        selector = heap.findSymbol(message.substr(0, 1));
+        source = trimLeading(source).substr(1);
+        return message.substr(0, 1);
     }
-    if (selector) {
+    if (!message.empty()) {
         source = tail;
     }
-    return selector;
+    return message;
+}
+
+LiteralValue symbolLiteral(const Heap& heap, std::string_view spelling) {
+    if (const auto symbol = heap.findSymbol(spelling)) {
+        return {*symbol};
+    }
+    return {LiteralSymbol{std::string{spelling}}};
+}
+
+std::vector<Oop> materializeLiterals(Heap& heap, const BootstrapObjects& objects,
+                                    std::span<const LiteralValue> literals) {
+    std::vector<Oop> result;
+    result.reserve(literals.size());
+    for (const auto& literal : literals) {
+        result.push_back(materializeLiteral(heap, objects, literal));
+    }
+    return result;
 }
 
 unsigned readPrimitiveNumber(std::string_view& source) {
@@ -460,23 +473,23 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     }
 
     std::vector<std::byte> bytecodes;
-    std::vector<Oop> literals;
+    // Keep source literals and new selectors unallocated until the source has been validated.
+    std::vector<LiteralValue> literals;
     if (!doIt) {
-        literals.push_back(objects.nextByteSelector);
+        literals.push_back({objects.nextByteSelector});
     }
-    // Reserve slots during compilation and allocate literal objects after validating the source.
-    std::vector<std::pair<unsigned, LiteralValue>> pendingLiterals;
-    const auto appendLiteral = [&](Oop object) {
+    const auto appendLiteral = [&](LiteralValue literal) {
         const auto index = literals.size();
         if (index >= 64) {
             throw BootstrapSourceError("Too many literals in bootstrap method");
         }
-        literals.push_back(object);
+        literals.push_back(std::move(literal));
         return static_cast<unsigned>(index);
     };
-    const auto objectLiteral = [&](Oop object) {
-        const auto found = std::ranges::find(literals, object);
-        return found == literals.end() ? appendLiteral(object) : static_cast<unsigned>(found - literals.begin());
+    const auto objectLiteral = [&](LiteralValue literal) {
+        const auto found = std::ranges::find(literals, literal);
+        return found == literals.end() ? appendLiteral(std::move(literal))
+                                       : static_cast<unsigned>(found - literals.begin());
     };
     const auto fieldNames = heap.isClass(owner) ? heap.instanceVariableNames(owner) : std::span<const std::string>{};
     std::vector<std::pair<std::string_view, unsigned>> blockArguments;
@@ -508,7 +521,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         } else if (name == "thisContext") {
             bytecodes.push_back(encode(Opcode::pushActiveContext));
         } else if (const auto constant = literalConstant(objects, name); constant != Oop{}) {
-            emitPushLiteral(bytecodes, objectLiteral(constant));
+            emitPushLiteral(bytecodes, objectLiteral({constant}));
         } else if (const auto temporary = temporarySlot(name)) {
             emitTemporary(bytecodes, *temporary, Opcode::pushTemporary, 16, Opcode::extendedPush);
         } else if (const auto field = slotOf(name, fieldNames)) {
@@ -521,15 +534,13 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
                 bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush), static_cast<std::byte>(*field)});
             }
         } else if (const auto klass = heap.findClass(name)) {
-            emitPushLiteral(bytecodes, objectLiteral(*klass));
+            emitPushLiteral(bytecodes, objectLiteral({*klass}));
         } else {
             throw BootstrapSourceError(invalidMethod);
         }
     };
     const auto emitSourceLiteral = [&](LiteralValue literal) {
-        const auto index = appendLiteral({});
-        pendingLiterals.emplace_back(index, std::move(literal));
-        emitPushLiteral(bytecodes, index);
+        emitPushLiteral(bytecodes, appendLiteral(std::move(literal)));
     };
 
     bool usesSuper = false;
@@ -554,9 +565,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         } else if (consumePrefix(text, "#(")) {
             emitSourceLiteral({readArrayLiteral(heap, text)});
         } else if (consumePrefix(text, "#")) {
-            emitPushLiteral(bytecodes, objectLiteral(heap.internSymbol(readSymbolText(text))));
+            emitPushLiteral(bytecodes, objectLiteral(symbolLiteral(heap, readSymbolText(text))));
         } else if (consumePrefix(text, "$")) {
-            emitPushLiteral(bytecodes, objectLiteral(readCharacterLiteral(heap, text)));
+            emitPushLiteral(bytecodes, objectLiteral({readCharacterLiteral(heap, text)}));
         } else {
             if (text.empty()) {
                 throw BootstrapSourceError(invalidMethod);
@@ -569,8 +580,8 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         bool toSuperclass;
     };
     using LastMessage = std::optional<MessageReceiver>;
-    const auto send = [&](Oop selector, unsigned count, bool& super) {
-        emitSend(bytecodes, objectLiteral(selector), count, super);
+    const auto send = [&](LiteralValue selector, unsigned count, bool& super) {
+        emitSend(bytecodes, objectLiteral(std::move(selector)), count, super);
         if (std::exchange(super, false)) {
             usesSuper = true;
         }
@@ -587,13 +598,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         if (message.empty() || tail.starts_with(':')) {
             return false;
         }
-        const auto selector = heap.findSymbol(message);
-        if (!selector) {
-            throw BootstrapSourceError(super ? "Expected a supported message after super" : invalidMethod);
-        }
         text = tail;
         lastMessage = MessageReceiver{bytecodes.size(), super};
-        send(*selector, 0, super);
+        send(symbolLiteral(heap, message), 0, super);
         return true;
     };
     const auto emitUnaryMessages = [&](std::string_view& text, bool& super, LastMessage& lastMessage) {
@@ -601,14 +608,15 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         }
     };
     const auto emitBinaryMessage = [&](std::string_view& text, bool& super, LastMessage& lastMessage) {
-        const auto selector = readBinaryMessage(heap, text);
-        if (!selector) {
+        const auto message = readBinaryMessage(text);
+        if (message.empty()) {
             return false;
         }
+        auto selector = symbolLiteral(heap, message);
         lastMessage = MessageReceiver{bytecodes.size(), super};
         // Preserve the literal order of the bootstrap's original comparison bytecodes.
-        if (*selector != objects.identitySelector) {
-            static_cast<void>(objectLiteral(*selector));
+        if (message != "==") {
+            static_cast<void>(objectLiteral(selector));
         }
         const auto operand = readIdentifier(text);
         bool operandSuper = operand == "super";
@@ -616,9 +624,9 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         LastMessage operandMessage;
         emitUnaryMessages(text, operandSuper, operandMessage);
         if (operandSuper) {
-            throw BootstrapSourceError("Expected a supported message after super");
+            throw BootstrapSourceError("Expected a message after super");
         }
-        send(*selector, 1, super);
+        send(std::move(selector), 1, super);
         return true;
     };
     const auto emitBinaryMessages = [&](std::string_view& text, bool& super, LastMessage& lastMessage) {
@@ -642,16 +650,15 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             emitUnaryMessages(text, operandSuper, operandMessage);
             emitBinaryMessages(text, operandSuper, operandMessage);
             if (operandSuper) {
-                throw BootstrapSourceError("Expected a supported message after super");
+                throw BootstrapSourceError("Expected a message after super");
             }
             ++count;
             part = readKeywordPart(text);
         } while (!part.empty());
-        const auto selector = heap.findSymbol(message);
-        if (!selector || count > 31) {
+        if (count > 31) {
             throw BootstrapSourceError(invalidMethod);
         }
-        send(*selector, count, super);
+        send(symbolLiteral(heap, message), count, super);
         return true;
     };
     const auto emitMessages = [&](std::string_view& text, bool& super) {
@@ -660,7 +667,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         emitBinaryMessages(text, super, lastMessage);
         emitKeywordMessage(text, super, lastMessage);
         if (super) {
-            throw BootstrapSourceError("Expected a supported message after super");
+            throw BootstrapSourceError("Expected a message after super");
         }
         return lastMessage;
     };
@@ -822,7 +829,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         } else {
             emitSourceLiteral({static_cast<std::int64_t>(count)});
         }
-        emitSend(bytecodes, objectLiteral(heap.findSymbol("blockCopy:").value()), 1);
+        emitSend(bytecodes, objectLiteral(symbolLiteral(heap, "blockCopy:")), 1);
         const auto jump = bytecodes.size();
         bytecodes.resize(jump + 2);
 
@@ -925,17 +932,14 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
         bytecodes.push_back(encode(doIt ? Opcode::returnNil : Opcode::returnReceiver));
     }
 
-    for (const auto& [index, literal] : pendingLiterals) {
-        literals[index] = materializeLiteral(heap, objects, literal);
-    }
     if (usesSuper) {
         const auto association = heap.newInstance(heap.findClass("Association").value(), 2);
         const auto fields = heap.fields(association);
         fields[0] = heap.internSymbol(heap.className(owner));
         fields[1] = owner;
-        static_cast<void>(appendLiteral(association));
+        static_cast<void>(appendLiteral({association}));
     }
-    return {heap.newCompiledMethod({}, literals, bytecodes, primitive, temporaryCount),
+    return {heap.newCompiledMethod({}, materializeLiterals(heap, objects, literals), bytecodes, primitive, temporaryCount),
             doIt ? Oop{} : heap.internSymbol(spelling)};
 }
 
@@ -999,12 +1003,7 @@ public:
         bytecodes_.push_back(returnTop);
 
         // Allocate heap objects only after the whole expression has been accepted.
-        std::vector<Oop> objects;
-        objects.reserve(literals_.size());
-        for (const auto& literal : literals_) {
-            objects.push_back(materializeLiteral(heap_, objects_, literal));
-        }
-        return heap_.newCompiledMethod({}, objects, bytecodes_);
+        return heap_.newCompiledMethod({}, materializeLiterals(heap_, objects_, literals_), bytecodes_);
     }
 
 private:
@@ -1076,12 +1075,8 @@ private:
             if (name.empty() || tail.starts_with(':')) {
                 return;
             }
-            const auto selector = heap_.findSymbol(name);
-            if (!selector) {
-                throw BootstrapSourceError("Unsupported unary message");
-            }
             source_ = tail;
-            emitSend(bytecodes_, objectLiteral({*selector}), 0);
+            emitSend(bytecodes_, objectLiteral(symbolLiteral(heap_, name)), 0);
         }
     }
 
@@ -1127,9 +1122,11 @@ private:
 
     void emitBinary(unsigned depth) {
         emitUnary(depth);
-        while (const auto selector = readBinaryMessage(heap_, source_)) {
+        auto selector = readBinaryMessage(source_);
+        while (!selector.empty()) {
             emitUnary(depth);
-            emitSend(bytecodes_, objectLiteral({*selector}), 1);
+            emitSend(bytecodes_, objectLiteral(symbolLiteral(heap_, selector)), 1);
+            selector = readBinaryMessage(source_);
         }
     }
 
@@ -1149,11 +1146,10 @@ private:
                 ++count;
                 part = readKeywordPart(source_);
             } while (!part.empty());
-            const auto selector = heap_.findSymbol(spelling);
-            if (!selector || count > 31) {
+            if (count > 31) {
                 throw BootstrapSourceError("Unexpected text after expression");
             }
-            emitSend(bytecodes_, objectLiteral({*selector}), count);
+            emitSend(bytecodes_, objectLiteral(symbolLiteral(heap_, spelling)), count);
         }
         if (trimLeading(source_).starts_with(';')) {
             throw GeneralExpression{};

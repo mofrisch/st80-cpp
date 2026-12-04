@@ -120,6 +120,11 @@ void compilesSmallIntegerAddition() {
     if (heap.smallIntegerValue(st80::executeMethod(heap, signedMethod)) != -1) {
         throw std::runtime_error("An adjacent negative operand must keep its sign");
     }
+    static_cast<void>(heap.internSymbol("+-"));
+    const auto signedMethodWithInternedSelector = st80::compileBootstrapExpression(heap, objects, "1+-2");
+    if (heap.smallIntegerValue(st80::executeMethod(heap, signedMethodWithInternedSelector)) != -1) {
+        throw std::runtime_error("Interned selectors must not change how an adjacent negative operand is read");
+    }
 }
 
 void compilesGroupedAndChainedExpressions() {
@@ -142,6 +147,42 @@ void compilesGroupedAndChainedExpressions() {
         if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
             throw std::runtime_error("Wrong SmallInteger result for " + std::string{source});
         }
+    }
+}
+
+void compilesSendsToUnknownSelectors() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array expressions{
+        std::pair{"42 unknownUnary", "unknownUnary"},
+        std::pair{"42 ?? 1", "??"},
+        std::pair{"42 unknownKeyword: 1 with: 2", "unknownKeyword:with:"},
+        std::pair{"false ifTrue: [ 42 unknownInBlock ]", "unknownInBlock"},
+    };
+    constexpr std::array methods{
+        std::pair{"test ^self unknownMethodUnary", "unknownMethodUnary"},
+        std::pair{"test ^self %& 1", "%&"},
+        std::pair{"test ^self unknownMethodKeyword: 1 with: 2", "unknownMethodKeyword:with:"},
+        std::pair{"Integer>>test ^super unknownSuperUnary", "unknownSuperUnary"},
+    };
+    const auto expectSelectorLiteral = [&](st80::Oop method, std::string_view spelling) {
+        const auto selector = heap.findSymbol(spelling);
+        if (!selector || !std::ranges::contains(heap.literals(method), *selector)) {
+            throw std::runtime_error("Expected a compiled send to retain selector " + std::string{spelling});
+        }
+    };
+    for (const auto& [source, spelling] : expressions) {
+        if (heap.findSymbol(spelling)) {
+            throw std::runtime_error("Expected an uninterned selector for the expression fixture");
+        }
+        expectSelectorLiteral(st80::compileBootstrapExpression(heap, objects, source), spelling);
+    }
+    for (const auto& [source, spelling] : methods) {
+        if (heap.findSymbol(spelling)) {
+            throw std::runtime_error("Expected an uninterned selector for the method fixture");
+        }
+        const auto [receiver, selector] = st80::loadBootstrapMethod(heap, objects, source);
+        expectSelectorLiteral(heap.lookupMethod(heap.classOf(receiver), selector).value(), spelling);
     }
 }
 
@@ -421,10 +462,9 @@ void rejectsInvalidBootstrapExpressions() {
     const auto objects = st80::bootstrap(heap);
     constexpr std::array invalidExpressions{
         std::pair{"yourself", "Expected a decimal SmallInteger literal"},
-        std::pair{"42 unsupportedUnaryMessage", "Unsupported unary message"},
         std::pair{"9223372036854775808", "SmallInteger literal out of range"},
-        std::pair{"42 unknown", "Unsupported unary message"},
         std::pair{"1 +", "Expected a decimal SmallInteger literal"},
+        std::pair{"42 unknownKeyword:", "Expected a decimal SmallInteger literal"},
         std::pair{"1 + 2.5", "Unexpected text after expression"},
         std::pair{"2 + (3 * 4", "Expected a closing parenthesis"},
         std::pair{"2 + ()", "Expected a decimal SmallInteger literal"},
@@ -434,7 +474,7 @@ void rejectsInvalidBootstrapExpressions() {
         std::pair{"'unfinished", "Unterminated String literal"},
         std::pair{"true ifTrue: 42 ]", "Expected a bracketed block after ifTrue:"},
         std::pair{"false ifTrue: [ 42", "Expected a bracketed block after ifTrue:"},
-        std::pair{"false ifTrue: [ 42 unsupportedUnaryMessage ]", "Unsupported unary message"},
+        std::pair{"false ifTrue: [ 42 unknownKeyword: ]", "Expected a decimal SmallInteger literal"},
     };
 
     for (const auto& [source, expectedError] : invalidExpressions) {
@@ -872,6 +912,8 @@ void runsSmalltalkReplUntilEof() {
                   "st80v0.1> nil\nst80v0.1> "},
         std::pair{"42-1\n-42--1\n1-1", "st80v0.1> 41\nst80v0.1> -41\nst80v0.1> 0\nst80v0.1> "},
         std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
+        std::pair{"42 unbekannt: 1\n42+1",
+                  "st80v0.1> Fehler: Nachricht nicht verstanden: unbekannt:\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"| x | x := 3. x * 14.\n| x | x := 1. (x + .\n"
                   "| x | x := #(16r2A). x first\nx\n4. 7",
                   "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
@@ -887,7 +929,7 @@ void runsSmalltalkReplUntilEof() {
             throw std::runtime_error("Smalltalk runFrom: must return the bootstrap nil at EOF");
         }
         if (output.str() != expected) {
-            throw std::runtime_error("Smalltalk runFrom: must print each prompt, result, and source error");
+            throw std::runtime_error("Unexpected REPL transcript for " + std::string{source} + "\n" + output.str());
         }
     }
 }
@@ -1126,18 +1168,11 @@ void rejectsInvalidBootstrapMethodSource() {
         "secondByteFrom:",
         "secondByteFrom: self\n    ^self nextByte",
         "secondByteFrom: input\n    ^other nextByte",
-        "secondByteFrom: input\n    ^input unsupportedUnaryMessage",
-        "readLineFrom: input\n    ^self unknownSelector",
-        "readLineFrom: input\n    ^self nextPutByte",
+        "readLineFrom: input\n    ^self nextPutByte:",
         "readLineFrom: input\n    ^self nextPutByte: missingTemporary",
-        "writeString: text\n    ^text byteAt",
         "writeString: text\n    ^text byteAt: missingIndex",
-        "printDigitOn: stream\n    ^stream nextPutByte",
         "printDigitOn: stream\n    ^stream nextPutByte: missingByte",
         "printString\n    ^UnknownKernelClass contents",
-        "printString\n    ^self printDigitOn",
-        "runFrom: input | buffer | buffer := ByteWriteBuffer new. ^buffer readLineFrom",
-        "runFrom: input\n    ^self writeString",
         "run\n    ^self writeString: missingText",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
@@ -1275,9 +1310,9 @@ void rejectsInvalidSuperAndKeywordSends() {
     constexpr auto missingSuperclass = "A super send requires a method class with a superclass";
     expectInputMethodRejection("test ^super yourself", missingSuperclass);
     expectInputMethodRejection("Object>>test ^super yourself", missingSuperclass);
-    expectInputMethodRejection("Integer>>test ^super unknown", "Expected a supported message after super");
+    expectInputMethodRejection("Integer>>test ^super", "Expected a message after super");
     expectInputMethodRejection("Integer>>test ^super yourself; yourself", "A cascade cannot send directly to super");
-    expectInputMethodRejection("Object>>test ^self isKindOf", "Invalid bootstrap method");
+    expectInputMethodRejection("Object>>test ^self isKindOf:", "Invalid bootstrap method");
 }
 
 void comparesTwoTemporariesInAnIdentityGuard() {
@@ -1440,6 +1475,7 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsUnterminatedBootstrapStringLiteral", rejectsUnterminatedBootstrapStringLiteral},
         TestCase{"compilesSmallIntegerAddition", compilesSmallIntegerAddition},
         TestCase{"compilesGroupedAndChainedExpressions", compilesGroupedAndChainedExpressions},
+        TestCase{"compilesSendsToUnknownSelectors", compilesSendsToUnknownSelectors},
         TestCase{"sendsCascadeMessagesToTheSameReceiver", sendsCascadeMessagesToTheSameReceiver},
         TestCase{"compilesLiteralArraysWithStableIdentity", compilesLiteralArraysWithStableIdentity},
         TestCase{"compilesRadixIntegerLiterals", compilesRadixIntegerLiterals},

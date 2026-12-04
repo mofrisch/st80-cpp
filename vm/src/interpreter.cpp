@@ -333,7 +333,7 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         // At a send, the receiver is already on the stack immediately below its arguments.
         const auto receiverIndex = stack.size() - argumentCount - 1;
         const auto sendReceiver = stack[receiverIndex];
-        const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
+        auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
         if (fastPrimitive != Primitive::none) {
             const auto result = tryPrimitive(heap, allocationHeap, fastPrimitive, sendReceiver, sendArguments, input, output);
             if (result) {
@@ -352,9 +352,31 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             }
             lookupClass = heap.superclassOf(methodClass);
         }
-        const auto target = heap.lookupMethod(lookupClass, selector);
+        auto target = heap.lookupMethod(lookupClass, selector);
         if (!target) {
-            throw std::runtime_error("Message not understood");
+            constexpr auto missingMessage = "Message not understood";
+            const auto fallback = heap.findSymbol("doesNotUnderstand:");
+            if (allocationHeap == nullptr || heap.nilObject() == Oop{} ||
+                !fallback || selector == *fallback || !heap.isSymbol(selector)) {
+                throw std::runtime_error(missingMessage);
+            }
+            // Restart lookup in the same class, including the lexical start of a super send.
+            target = heap.lookupMethod(lookupClass, *fallback);
+            if (!target) {
+                throw std::runtime_error(missingMessage);
+            }
+            const auto arrayClass = heap.findClass("Array").value();
+            const auto argumentArray = allocationHeap->instantiate(arrayClass, argumentCount).value();
+            std::ranges::copy(sendArguments, allocationHeap->fields(argumentArray).begin());
+            const auto messageClass = heap.findClass("Message").value();
+            const auto message = allocationHeap->instantiate(messageClass).value();
+            const auto fields = allocationHeap->fields(message);
+            fields[0] = selector;
+            fields[1] = argumentArray;
+
+            stack.resize(receiverIndex + 2);
+            stack.back() = message;
+            sendArguments = std::span<const Oop>{stack}.last(1);
         }
         const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
         std::optional<Oop> result;

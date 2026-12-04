@@ -16,6 +16,17 @@
 namespace st80 {
 namespace {
 
+class SmalltalkError final : public std::runtime_error {
+public:
+    SmalltalkError(Oop message, std::string_view text)
+        : std::runtime_error(std::string{text}), message_(message) {}
+
+    [[nodiscard]] Oop message() const { return message_; }
+
+private:
+    Oop message_;
+};
+
 using namespace std::chrono;
 
 constexpr auto unixEpochOffset = duration_cast<seconds>(sys_days{1970y / January / 1} -
@@ -117,7 +128,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         return std::nullopt;
     case Primitive::objectError:
         if (arguments.size() == 1 && heap.isString(arguments.front())) {
-            throw std::runtime_error(std::string(heap.stringValue(arguments.front())));
+            throw SmalltalkError(arguments.front(), heap.stringValue(arguments.front()));
         }
         return std::nullopt;
     case Primitive::behaviorCanUnderstand:
@@ -567,7 +578,15 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         } catch (const BootstrapSourceError&) {
             return objects.invalidExpression;
         }
-        return executeMethod(*allocationHeap, expression);
+        try {
+            return executeMethod(*allocationHeap, expression);
+        } catch (const SmalltalkError& error) {
+            // Return the Smalltalk error to the caller so the REPL can print it and continue.
+            const auto errorClass = heap.findClass("EvaluationError").value();
+            const auto result = allocationHeap->instantiate(errorClass).value();
+            allocationHeap->fields(result).front() = error.message();
+            return result;
+        }
     }
     case Primitive::none:
     default:

@@ -1,9 +1,11 @@
 #include "bootstrap.hpp"
+#include "bootstrap_compiler.hpp"
 #include "interpreter.hpp"
 #include "interpreter_test_support.hpp"
 #include "primitives.hpp"
 #include "test_runner.hpp"
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 #include <stdexcept>
@@ -463,6 +465,118 @@ void rejectsInvalidSends() {
                   "SendOne requires a receiver and an argument on the stack", literals);
 }
 
+void expectUnhandledMessage(Heap& heap, Oop message, Oop selector, std::span<const Oop> arguments) {
+    if (heap.classOf(message) != heap.findClass("Message").value()) {
+        throw std::runtime_error("Expected a Message as the argument of doesNotUnderstand:");
+    }
+
+    const auto selectorReader = heap.newCompiledMethod(
+        {}, std::array{message, heap.findSymbol("selector").value()}, sendUnaryAndReturn);
+    if (st80::executeMethod(heap, selectorReader) != selector) {
+        throw std::runtime_error("The Message must expose the original selector Oop");
+    }
+
+    const auto argumentsReader = heap.newCompiledMethod(
+        {}, std::array{message, heap.findSymbol("arguments").value()}, sendUnaryAndReturn);
+    const auto array = st80::executeMethod(heap, argumentsReader);
+    if (heap.classOf(array) != heap.findClass("Array").value() ||
+        !std::ranges::equal(heap.fields(array), arguments)) {
+        throw std::runtime_error("The Message's Array must contain the original arguments in order");
+    }
+}
+
+void sendsDoesNotUnderstandWithTheOriginalMessage() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    st80::loadBootstrapClasses(heap, "Object subclass: #MessageRecorder.");
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "MessageRecorder>>doesNotUnderstand: message ^message"));
+
+    const auto caller = st80::compileBootstrapExpression(heap, objects, "MessageRecorder new unbekannt: 1");
+    const auto literals = heap.literals(caller);
+    const auto originalArgument = std::ranges::find_if(literals, [&](Oop candidate) {
+        return heap.isSmallInteger(candidate) && heap.smallIntegerValue(candidate) == 1;
+    });
+    if (originalArgument == literals.end()) {
+        throw std::runtime_error("The compiled send must contain its SmallInteger argument");
+    }
+    const auto message = st80::executeMethod(heap, caller);
+    expectUnhandledMessage(heap, message, heap.findSymbol("unbekannt:").value(), std::array{*originalArgument});
+}
+
+void preservesTheReceiverAndStackOnAnUnhandledSend() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    st80::loadBootstrapClasses(
+        heap, "Object subclass: #MessageRecorder instanceVariableNames: 'lastMessage'. "
+              "MessageRecorder subclass: #InheritedMessageRecorder.");
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "MessageRecorder>>doesNotUnderstand: message lastMessage := message. ^self"));
+
+    const auto receiver = heap.instantiate(heap.findClass("InheritedMessageRecorder").value()).value();
+    const auto unknownUnary = heap.internSymbol("unbekannt");
+    const auto unary = heap.newCompiledMethod({}, std::array{receiver, unknownUnary}, sendUnaryAndReturn);
+    if (st80::executeMethod(heap, unary) != receiver) {
+        throw std::runtime_error("An inherited handler must receive the original receiver");
+    }
+    expectUnhandledMessage(heap, heap.fields(receiver).front(), unknownUnary, {});
+
+    const auto first = heap.newSmallInteger(objects.smallIntegerClass, 1);
+    const auto second = heap.newSmallInteger(objects.smallIntegerClass, 2);
+    const auto saved = heap.newInstance({}, 0);
+    const auto unknownKeyword = heap.internSymbol("unbekannt:weiter:");
+    constexpr std::array code{
+        literalAt(0), literalAt(1), literalAt(2), literalAt(3), std::byte{0xF4}, popTop, returnTop,
+    };
+    const auto multi = heap.newCompiledMethod({}, std::array{saved, receiver, first, second, unknownKeyword}, code);
+    if (st80::executeMethod(heap, multi) != saved) {
+        throw std::runtime_error("Popping the handler result must leave the preceding stack entry");
+    }
+    expectUnhandledMessage(heap, heap.fields(receiver).front(), unknownKeyword, std::array{first, second});
+}
+
+void startsUnhandledSuperSendsAtTheLexicalSuperclass() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    st80::loadBootstrapClasses(
+        heap, "Object subclass: #BaseMessageRecorder instanceVariableNames: 'lastMessage'. "
+              "BaseMessageRecorder subclass: #DerivedMessageRecorder.");
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "BaseMessageRecorder>>doesNotUnderstand: message lastMessage := message. ^self"));
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "DerivedMessageRecorder>>doesNotUnderstand: message ^nil"));
+    const auto sendToSuper = st80::loadQualifiedBootstrapMethod(
+        heap, objects, "DerivedMessageRecorder>>sendToSuper: argument ^super unbekannt: argument");
+
+    const auto receiver = heap.instantiate(heap.findClass("DerivedMessageRecorder").value()).value();
+    const auto argument = heap.newSmallInteger(objects.smallIntegerClass, 1);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, argument, sendToSuper}, sendOneAndReturn);
+    if (st80::executeMethod(heap, caller) != receiver) {
+        throw std::runtime_error("Unhandled super sends must start handler lookup at the superclass");
+    }
+    expectUnhandledMessage(heap, heap.fields(receiver).front(), heap.findSymbol("unbekannt:").value(),
+                           std::array{argument});
+}
+
+void guardsAgainstAnUnusableDoesNotUnderstandHandler() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto klass = heap.newClass("NoMessageHandler", objects.classClass);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto unhandled = heap.internSymbol("unbekannt");
+    const auto doesNotUnderstand = heap.findSymbol("doesNotUnderstand:").value();
+    constexpr auto unknownSend = "Message not understood";
+
+    expectFailure(heap, sendUnaryAndReturn, unknownSend, std::array{receiver, unhandled});
+    expectFailure(heap, sendOneAndReturn, unknownSend, std::array{receiver, objects.nilObject, doesNotUnderstand});
+    expectFailure(heap, sendUnaryAndReturn, unknownSend, std::array{objects.nilObject, objects.nilObject});
+    expectFailure(heap, sendUnaryAndReturn, unknownSend, std::array{objects.nilObject, Oop{}});
+
+    const auto readOnlyCaller = heap.newCompiledMethod(
+        {}, std::array{objects.nilObject, unhandled}, sendUnaryAndReturn);
+    expectExecutionFailure(std::as_const(heap), readOnlyCaller, unknownSend);
+}
+
 void rejectsMalformedExtendedSends() {
     Heap heap;
 
@@ -884,6 +998,10 @@ int main(int argc, char* argv[]) {
         TestCase{"storesReceiverFields", storesReceiverFields},
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
+        TestCase{"sendsDoesNotUnderstandWithTheOriginalMessage", sendsDoesNotUnderstandWithTheOriginalMessage},
+        TestCase{"preservesTheReceiverAndStackOnAnUnhandledSend", preservesTheReceiverAndStackOnAnUnhandledSend},
+        TestCase{"startsUnhandledSuperSendsAtTheLexicalSuperclass", startsUnhandledSuperSendsAtTheLexicalSuperclass},
+        TestCase{"guardsAgainstAnUnusableDoesNotUnderstandHandler", guardsAgainstAnUnusableDoesNotUnderstandHandler},
         TestCase{"rejectsMalformedExtendedSends", rejectsMalformedExtendedSends},
         TestCase{"sendsWithExtendedSelectorIndices", sendsWithExtendedSelectorIndices},
         TestCase{"sendsTwoOrMoreArguments", sendsTwoOrMoreArguments},

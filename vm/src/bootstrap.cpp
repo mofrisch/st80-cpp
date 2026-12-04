@@ -11,7 +11,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         constexpr std::string_view requiredClasses[]{
             "Object", "Magnitude", "Boolean", "SmallInteger", "UndefinedObject", "True", "False", "String",
             "TerminalInput", "TerminalOutput", "InvalidExpression", "ByteWriteBuffer", "Symbol", "CompiledMethod",
-            "Character",
+            "Character", "Array", "Message", "EvaluationError",
         };
         loadBootstrapClasses(heap, kernelHierarchy, requiredClasses);
         const auto smallIntegerClass = heap.findClass("SmallInteger").value();

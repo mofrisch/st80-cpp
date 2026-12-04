@@ -388,6 +388,10 @@ std::optional<Oop> Heap::findSymbol(std::string_view spelling) const {
     return found == internedSymbols_.end() ? std::nullopt : std::optional{found->second};
 }
 
+bool Heap::isSymbol(Oop object) const {
+    return object != Oop{} && header(block(object)).format == Format::symbol;
+}
+
 std::unique_ptr<std::byte[]> Heap::allocateString(Oop klass, std::string_view text, Format format) const {
     auto storage = allocate({klass, format, 0, 0, text.size()});
     std::ranges::copy(std::as_bytes(std::span{text}), bytePayload(storage.get()).begin());

@@ -797,6 +797,23 @@ void propagatesBootstrapEvaluationRuntimeErrors() {
     }, "SmallInteger addition overflow");
 }
 
+void returnsSmalltalkErrorsWithTheirOriginalMessage() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto message = heap.newString(objects.stringClass, "Anwendungsfehler");
+    const auto error = heap.findSymbol("error:").value();
+    const auto raise = heap.newCompiledMethod(
+        {}, std::array{objects.objectClass, message, error}, sendOneAndReturn);
+    heap.installMethod(heap.classOf(objects.objectClass), heap.internSymbol("failEvaluation"), raise);
+
+    const auto source = heap.newString(objects.stringClass, "Object failEvaluation");
+    const auto caller = heap.newCompiledMethod({}, std::array{source, objects.evaluateSelector}, sendUnaryAndReturn);
+    const auto result = st80::executeMethod(heap, caller);
+    if (heap.classOf(result) != heap.findClass("EvaluationError").value() || heap.fields(result).front() != message) {
+        throw std::runtime_error("String evaluate must preserve the message passed to Smalltalk error:");
+    }
+}
+
 void readsUnsignedStringBytes() {
     Heap heap;
     const auto integerClass = heap.newInstance({}, 0);
@@ -1113,6 +1130,7 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidBootstrapEvaluateInvocation", rejectsInvalidBootstrapEvaluateInvocation},
         TestCase{"returnsInvalidExpressionForRejectedSource", returnsInvalidExpressionForRejectedSource},
         TestCase{"propagatesBootstrapEvaluationRuntimeErrors", propagatesBootstrapEvaluationRuntimeErrors},
+        TestCase{"returnsSmalltalkErrorsWithTheirOriginalMessage", returnsSmalltalkErrorsWithTheirOriginalMessage},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
         TestCase{"readsCanonicalCharactersByStringAt", readsCanonicalCharactersByStringAt},
         TestCase{"fallsBackForInvalidStringAtIndex", fallsBackForInvalidStringAtIndex},
