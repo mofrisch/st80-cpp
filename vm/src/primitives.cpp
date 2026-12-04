@@ -66,7 +66,11 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         return allocationHeap->newSmallInteger(heap.classOf(receiver), left + right);
     }
     case Primitive::smallIntegerLessThan:
-    case Primitive::smallIntegerEqual: {
+    case Primitive::smallIntegerGreaterThan:
+    case Primitive::smallIntegerLessThanOrEqual:
+    case Primitive::smallIntegerGreaterThanOrEqual:
+    case Primitive::smallIntegerEqual:
+    case Primitive::smallIntegerNotEqual: {
         if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
             !heap.isSmallInteger(arguments.front())) {
             return std::nullopt;
@@ -74,7 +78,44 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
 
         const auto left = heap.smallIntegerValue(receiver);
         const auto right = heap.smallIntegerValue(arguments.front());
-        return heap.booleanObject(primitive == Primitive::smallIntegerLessThan ? left < right : left == right);
+        switch (primitive) {
+        case Primitive::smallIntegerLessThan:
+            return heap.booleanObject(left < right);
+        case Primitive::smallIntegerGreaterThan:
+            return heap.booleanObject(left > right);
+        case Primitive::smallIntegerLessThanOrEqual:
+            return heap.booleanObject(left <= right);
+        case Primitive::smallIntegerGreaterThanOrEqual:
+            return heap.booleanObject(left >= right);
+        case Primitive::smallIntegerNotEqual:
+            return heap.booleanObject(left != right);
+        default:
+            return heap.booleanObject(left == right);
+        }
+    }
+    case Primitive::smallIntegerMultiply: {
+        if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("SmallInteger multiplication requires a mutable heap");
+        }
+
+        const auto left = heap.smallIntegerValue(receiver);
+        const auto right = heap.smallIntegerValue(arguments.front());
+        const auto magnitude = [](std::int64_t value) {
+            const auto bits = static_cast<std::uint64_t>(value);
+            return value < 0 ? std::uint64_t{0} - bits : bits;
+        };
+        // The negative bound has one more unit of magnitude than the positive bound.
+        constexpr auto maximum = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+        const auto limit = maximum + ((left < 0) != (right < 0));
+        const auto factor = magnitude(right);
+        if (factor != 0 && magnitude(left) > limit / factor) {
+            throw std::overflow_error("SmallInteger multiplication overflow");
+        }
+        return allocationHeap->newSmallInteger(heap.classOf(receiver), left * right);
     }
     case Primitive::smallIntegerModulo:
     case Primitive::smallIntegerFloorDivide: {
@@ -212,22 +253,18 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
 
         const auto bindings = heap.literals(method);
-        if (bindings.size() != 8) {
+        if (bindings.size() != bootstrapExpressionBindings.size()) {
             throw std::runtime_error("String evaluate requires bootstrap expression bindings");
         }
         BootstrapObjects objects{};
-        objects.smallIntegerClass = bindings[0];
-        objects.yourselfSelector = bindings[1];
-        objects.additionSelector = bindings[2];
-        objects.nilObject = bindings[3];
-        objects.trueObject = bindings[4];
-        objects.falseObject = bindings[5];
-        objects.subtractionSelector = bindings[7];
+        for (std::size_t index = 0; index < bindings.size(); ++index) {
+            objects.*bootstrapExpressionBindings[index] = bindings[index];
+        }
         Oop expression;
         try {
             expression = compileBootstrapExpression(*allocationHeap, objects, heap.stringValue(receiver));
         } catch (const BootstrapSourceError&) {
-            return bindings[6];
+            return objects.invalidExpression;
         }
         return executeMethod(*allocationHeap, expression);
     }

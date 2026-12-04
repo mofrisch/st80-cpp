@@ -6,15 +6,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(CMAKE_CXX_EXTENSIONS NO)
 
 # Embed the kernel sources so bootstrap can compile them without reading files at runtime.
-set(small_integer_methods "")
-foreach(method IN ITEMS yourself add subtract lessThan equal modulo floorDivide identical
-                        printDigitOn printOn printNegativeOn printString)
-    set(method_path "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/SmallInteger/${method}.st")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${method_path}")
-    file(READ "${method_path}" method_source)
-    string(APPEND small_integer_methods "    R\"smalltalk(${method_source})smalltalk\",\n")
-endforeach()
-configure_file(cmake/SmallIntegerMethods.hpp.in generated/SmallIntegerMethods.hpp @ONLY)
+function(collect_kernel_methods class result)
+    set(method_sources "")
+    foreach(method IN LISTS ARGN)
+        set(method_path "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/${class}/${method}.st")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${method_path}")
+        file(READ "${method_path}" method_source)
+        string(APPEND method_sources "    R\"smalltalk(${method_source})smalltalk\",\n")
+    endforeach()
+    set(${result} "${method_sources}" PARENT_SCOPE)
+endfunction()
+
+collect_kernel_methods(SmallInteger small_integer_methods
+    yourself add subtract multiply lessThan greaterThan lessThanOrEqual greaterThanOrEqual
+    equal notEqual modulo floorDivide identical printDigitOn printOn printNegativeOn printString)
+collect_kernel_methods(True true_methods printString)
+collect_kernel_methods(False false_methods printString)
+collect_kernel_methods(UndefinedObject undefined_object_methods printString)
+configure_file(cmake/KernelMethods.hpp.in generated/KernelMethods.hpp @ONLY)
 
 # Build the VM once so the executable and tests link against the same implementation.
 add_library(st80_vm

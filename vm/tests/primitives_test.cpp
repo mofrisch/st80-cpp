@@ -222,6 +222,47 @@ void validatesSmallIntegerSubtractionBounds() {
     }, "SmallInteger subtraction requires a mutable heap");
 }
 
+void validatesSmallIntegerMultiplication() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    constexpr std::array cases{
+        std::pair{"9223372036854775807 * 1", maximum},
+        std::pair{"-4611686018427387904 * 2", minimum},
+        std::pair{"1 * -9223372036854775808", minimum},
+        std::pair{"-9223372036854775808 * 0", std::int64_t{0}},
+        std::pair{"-7 * -6", std::int64_t{42}},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        const auto result = st80::executeMethod(heap, method);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("SmallInteger multiplication must accept its boundary results");
+        }
+    }
+
+    for (const auto* source : {"9223372036854775807 * 2", "-9223372036854775808 * -1", "-9223372036854775808 * 2"}) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        expectPrimitiveError<std::overflow_error>([&] {
+            static_cast<void>(st80::executeMethod(heap, method));
+        }, "SmallInteger multiplication overflow");
+    }
+
+    const auto method = st80::compileBootstrapExpression(heap, objects, "6*7");
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), method));
+    }, "SmallInteger multiplication requires a mutable heap");
+
+    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, 7);
+    constexpr auto multiply = st80::Primitive::smallIntegerMultiply;
+    if (st80::tryPrimitive(heap, &heap, multiply, integer, {}) ||
+        st80::tryPrimitive(heap, &heap, multiply, objects.nilObject, std::array{integer}) ||
+        st80::tryPrimitive(heap, &heap, multiply, integer, std::array{objects.nilObject})) {
+        throw std::runtime_error("SmallInteger multiplication must decline invalid operands");
+    }
+}
+
 void dividesSmallIntegersRoundingDown() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -571,7 +612,7 @@ void returnsInvalidExpressionForRejectedSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     static_cast<void>(st80::bootstrap(heap));
-    for (const auto* source : {"1 +", "invalid", "9223372036854775808", "true", "true ifTrue: 42"}) {
+    for (const auto* source : {"1 +", "invalid", "9223372036854775808", "(true", "true ifTrue: 42"}) {
         const auto string = heap.newString(objects.stringClass, source);
         const auto caller = heap.newCompiledMethod(
             {}, std::array{string, objects.evaluateSelector}, sendUnaryAndReturn);
@@ -787,6 +828,7 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsSmallIntegerAdditionOnReadOnlyHeap", rejectsSmallIntegerAdditionOnReadOnlyHeap},
         TestCase{"acceptsSmallIntegerAdditionAtBothBounds", acceptsSmallIntegerAdditionAtBothBounds},
         TestCase{"validatesSmallIntegerSubtractionBounds", validatesSmallIntegerSubtractionBounds},
+        TestCase{"validatesSmallIntegerMultiplication", validatesSmallIntegerMultiplication},
         TestCase{"declinesSmallIntegerEqualityForInvalidOperands",
                  declinesSmallIntegerEqualityForInvalidOperands},
         TestCase{"dividesSmallIntegersRoundingDown", dividesSmallIntegersRoundingDown},

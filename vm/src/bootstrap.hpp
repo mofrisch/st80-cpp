@@ -9,6 +9,7 @@ struct BootstrapObjects {
     Oop yourselfSelector;
     Oop additionSelector;
     Oop subtractionSelector;
+    Oop multiplicationSelector;
     Oop nilObject;
     Oop trueObject;
     Oop falseObject;
@@ -19,6 +20,10 @@ struct BootstrapObjects {
     Oop identitySelector;
     Oop equalitySelector;
     Oop lessThanSelector;
+    Oop greaterThanSelector;
+    Oop lessThanOrEqualSelector;
+    Oop greaterThanOrEqualSelector;
+    Oop notEqualSelector;
     Oop floorDivideSelector;
     Oop moduloSelector;
     Oop byteWriteBufferClass;

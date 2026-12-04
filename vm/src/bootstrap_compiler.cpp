@@ -10,6 +10,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace st80 {
@@ -129,30 +130,6 @@ std::int64_t parseSmallInteger(std::string_view literal) {
     return value;
 }
 
-Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
-                  std::string_view message) {
-    constexpr std::string_view selector = "ifTrue:";
-    if (!message.starts_with(selector)) {
-        throw BootstrapSourceError("Expected ifTrue: after the Boolean literal");
-    }
-
-    const auto block = trim(message.substr(selector.size()));
-    if (!block.starts_with('[') || !block.ends_with(']')) {
-        throw BootstrapSourceError("Expected a bracketed block after ifTrue:");
-    }
-    const auto value = parseSmallInteger(trim(block.substr(1, block.size() - 2)));
-    const auto result = heap.newSmallInteger(objects.smallIntegerClass, value);
-
-    // The short jump encodes the number of skipped bytes minus one.
-    constexpr unsigned trueBranchLength = 2; // One literal push and one return.
-    constexpr std::array bytecodes{
-        encode(Opcode::pushLiteral, 0), encode(Opcode::jumpIfFalse, trueBranchLength - 1),
-        encode(Opcode::pushLiteral, 1), returnTop,
-        encode(Opcode::pushLiteral, 2), returnTop,
-    };
-    return heap.newCompiledMethod({}, std::array{condition, result, objects.nilObject}, bytecodes);
-}
-
 Oop installOnClass(Heap& heap, Oop klass, Oop method, Oop selector) {
     if (selector == Oop{}) {
         selector = heap.newInstance({}, 0);
@@ -204,6 +181,24 @@ struct CompiledBootstrapMethod {
 
 using SelectorBinding = std::pair<std::string_view, Oop>;
 
+auto binarySelectors(const BootstrapObjects& objects) {
+    // Test the two-character selectors before their shorter prefixes.
+    return std::array{
+        SelectorBinding{"==", objects.identitySelector},
+        SelectorBinding{"~=", objects.notEqualSelector},
+        SelectorBinding{"<=", objects.lessThanOrEqualSelector},
+        SelectorBinding{">=", objects.greaterThanOrEqualSelector},
+        SelectorBinding{"//", objects.floorDivideSelector},
+        SelectorBinding{"\\\\", objects.moduloSelector},
+        SelectorBinding{"=", objects.equalitySelector},
+        SelectorBinding{"<", objects.lessThanSelector},
+        SelectorBinding{">", objects.greaterThanSelector},
+        SelectorBinding{"+", objects.additionSelector},
+        SelectorBinding{"-", objects.subtractionSelector},
+        SelectorBinding{"*", objects.multiplicationSelector},
+    };
+}
+
 unsigned readPrimitiveNumber(std::string_view& source) {
     if (!consumePrefix(source, "<primitive:")) {
         return 0;
@@ -232,23 +227,15 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     source = trim(source);
     const auto methodSource = source;
-    const std::array binarySelectors{
-        SelectorBinding{"==", objects.identitySelector},
-        SelectorBinding{"=", objects.equalitySelector},
-        SelectorBinding{"<", objects.lessThanSelector},
-        SelectorBinding{"+", objects.additionSelector},
-        SelectorBinding{"-", objects.subtractionSelector},
-        SelectorBinding{"//", objects.floorDivideSelector},
-        SelectorBinding{"\\\\", objects.moduloSelector},
-    };
     auto spelling = readIdentifier(source);
     Oop binarySelector;
     bool expectsArgument = true;
     if (spelling.empty()) {
-        const auto binding = std::ranges::find_if(binarySelectors, [&](const auto& entry) {
+        const auto selectors = binarySelectors(objects);
+        const auto binding = std::ranges::find_if(selectors, [&](const auto& entry) {
             return source.starts_with(entry.first);
         });
-        if (binding == binarySelectors.end()) {
+        if (binding == selectors.end()) {
             throw std::runtime_error(invalidMethod);
         }
         source.remove_prefix(binding->first.size());
@@ -375,6 +362,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     const std::array arithmeticSelectors{
         SelectorBinding{"+", objects.additionSelector},
         SelectorBinding{"-", objects.subtractionSelector},
+        SelectorBinding{"*", objects.multiplicationSelector},
         SelectorBinding{"//", objects.floorDivideSelector},
         SelectorBinding{"\\\\", objects.moduloSelector},
     };
@@ -645,44 +633,161 @@ Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
     return installOnClass(heap, klass, method, selector);
 }
 
+namespace {
+
+class ExpressionCompiler {
+public:
+    ExpressionCompiler(const BootstrapObjects& objects, std::string_view source)
+        : objects_(objects), source_(source) {}
+
+    Oop compile(Heap& heap) {
+        emitExpression(0);
+        if (!trim(source_).empty()) {
+            throw BootstrapSourceError("Unexpected text after expression");
+        }
+        bytecodes_.push_back(returnTop);
+
+        // Allocate heap objects only after the whole expression has been accepted.
+        std::vector<Oop> objects;
+        objects.reserve(literals_.size());
+        for (const auto& literal : literals_) {
+            if (const auto* integer = std::get_if<std::int64_t>(&literal)) {
+                objects.push_back(heap.newSmallInteger(objects_.smallIntegerClass, *integer));
+            } else {
+                objects.push_back(std::get<Oop>(literal));
+            }
+        }
+        return heap.newCompiledMethod({}, objects, bytecodes_);
+    }
+
+private:
+    using Literal = std::variant<Oop, std::int64_t>;
+
+    unsigned appendLiteral(Literal literal) {
+        const auto index = literals_.size();
+        if (index >= 64) {
+            throw BootstrapSourceError("Too many literals in bootstrap expression");
+        }
+        literals_.push_back(literal);
+        return static_cast<unsigned>(index);
+    }
+
+    unsigned objectLiteral(Oop object) {
+        const auto found = std::ranges::find(literals_, Literal{object});
+        return found == literals_.end() ? appendLiteral(object) : static_cast<unsigned>(found - literals_.begin());
+    }
+
+    void emitPrimary(unsigned depth) {
+        if (consumePrefix(source_, "(")) {
+            emitExpression(depth + 1);
+            if (!consumePrefix(source_, ")")) {
+                throw BootstrapSourceError("Expected a closing parenthesis");
+            }
+            return;
+        }
+
+        const auto name = readIdentifier(source_);
+        if (!name.empty()) {
+            const std::array constants{
+                SelectorBinding{"true", objects_.trueObject},
+                SelectorBinding{"false", objects_.falseObject},
+                SelectorBinding{"nil", objects_.nilObject},
+            };
+            const auto constant = std::ranges::find(constants, name, &SelectorBinding::first);
+            if (constant == constants.end()) {
+                throw BootstrapSourceError("Expected a decimal SmallInteger literal");
+            }
+            emitPushLiteral(bytecodes_, objectLiteral(constant->second));
+            return;
+        }
+
+        constexpr std::string_view digits = "0123456789";
+        const auto end = source_.find_first_not_of(digits, source_.starts_with('-') ? 1 : 0);
+        const auto spelling = source_.substr(0, end);
+        const auto integer = parseSmallInteger(spelling);
+        source_.remove_prefix(spelling.size());
+        emitPushLiteral(bytecodes_, appendLiteral(integer));
+    }
+
+    void emitUnary(unsigned depth) {
+        emitPrimary(depth);
+        while (true) {
+            auto tail = source_;
+            const auto name = readIdentifier(tail);
+            if (name.empty() || tail.starts_with(':')) {
+                return;
+            }
+            if (name != "yourself") {
+                throw BootstrapSourceError("Unsupported unary message");
+            }
+            source_ = tail;
+            emitSend(bytecodes_, objectLiteral(objects_.yourselfSelector), 0);
+        }
+    }
+
+    void emitIfTrue(unsigned depth) {
+        constexpr auto missingBlock = "Expected a bracketed block after ifTrue:";
+        if (!consumePrefix(source_, "[")) {
+            throw BootstrapSourceError(missingBlock);
+        }
+        constexpr std::size_t jumpSize = 2;
+        const auto falseJump = bytecodes_.size();
+        bytecodes_.resize(falseJump + jumpSize);
+        emitExpression(depth + 1);
+        if (!consumePrefix(source_, "]")) {
+            throw BootstrapSourceError(missingBlock);
+        }
+
+        const auto endJump = bytecodes_.size();
+        bytecodes_.resize(endJump + jumpSize);
+        const auto falseStart = bytecodes_.size();
+        emitPushLiteral(bytecodes_, objectLiteral(objects_.nilObject));
+
+        const auto falseOffset = falseStart - (falseJump + jumpSize);
+        if (falseOffset >= 1024) {
+            throw BootstrapSourceError("ifTrue: block exceeds the Blue Book jump range");
+        }
+        bytecodes_[falseJump] = encode(Opcode::longJumpIfFalse, static_cast<unsigned>(falseOffset >> 8));
+        bytecodes_[falseJump + 1] = static_cast<std::byte>(falseOffset & 0xFF);
+        // The true path skips the one literal push on the false path.
+        bytecodes_[endJump] = encode(Opcode::longJump, 4);
+        bytecodes_[endJump + 1] = static_cast<std::byte>(bytecodes_.size() - falseStart);
+    }
+
+    void emitExpression(unsigned depth) {
+        if (depth >= 128) {
+            throw BootstrapSourceError("Bootstrap expression is nested too deeply");
+        }
+        emitUnary(depth);
+        const auto selectors = binarySelectors(objects_);
+        while (true) {
+            source_ = trim(source_);
+            const auto binding = std::ranges::find_if(selectors, [&](const auto& entry) {
+                return source_.starts_with(entry.first);
+            });
+            if (binding == selectors.end()) {
+                break;
+            }
+            source_.remove_prefix(binding->first.size());
+            emitUnary(depth);
+            emitSend(bytecodes_, objectLiteral(binding->second), 1);
+        }
+        if (consumePrefix(source_, "ifTrue:")) {
+            emitIfTrue(depth);
+        }
+    }
+
+    const BootstrapObjects& objects_;
+    std::string_view source_;
+    std::vector<Literal> literals_;
+    std::vector<std::byte> bytecodes_;
+};
+
+} // namespace
+
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                std::string_view source) {
-    source = trim(source);
-    const auto separator = std::min(source.find_first_of(whitespace), source.find_first_of("+-", 1));
-    const auto receiverLiteral = source.substr(0, separator);
-    const auto message = separator == std::string_view::npos
-        ? std::string_view{} : trim(source.substr(separator));
-
-    if (receiverLiteral == "true" || receiverLiteral == "false") {
-        const auto condition = receiverLiteral == "true" ? objects.trueObject : objects.falseObject;
-        return compileIfTrue(heap, objects, condition, message);
-    }
-
-    const auto value = parseSmallInteger(receiverLiteral);
-    if (message.starts_with('+') || message.starts_with('-')) {
-        const auto argument = parseSmallInteger(trim(message.substr(1)));
-        const auto receiver = heap.newSmallInteger(objects.smallIntegerClass, value);
-        const auto operand = heap.newSmallInteger(objects.smallIntegerClass, argument);
-        constexpr std::array bytecodes{
-            encode(Opcode::pushLiteral, 0), encode(Opcode::pushLiteral, 1),
-            encode(Opcode::sendOne, 2), returnTop,
-        };
-        const auto selector = message.front() == '+' ? objects.additionSelector : objects.subtractionSelector;
-        return heap.newCompiledMethod({}, std::array{receiver, operand, selector},
-                                      bytecodes);
-    }
-
-    if (!message.empty() && message != "yourself") {
-        throw BootstrapSourceError("Expected yourself, + or - after the SmallInteger literal");
-    }
-    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, value);
-    if (message.empty()) {
-        constexpr std::array bytecodes{encode(Opcode::pushLiteral, 0), returnTop};
-        return heap.newCompiledMethod({}, std::array{integer}, bytecodes);
-    }
-
-    constexpr std::array bytecodes{encode(Opcode::pushLiteral, 0), encode(Opcode::sendUnary, 1), returnTop};
-    return heap.newCompiledMethod({}, std::array{integer, objects.yourselfSelector}, bytecodes);
+    return ExpressionCompiler{objects, source}.compile(heap);
 }
 
 } // namespace st80

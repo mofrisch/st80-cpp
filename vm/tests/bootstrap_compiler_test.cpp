@@ -31,8 +31,9 @@ using st80::test::sendUnaryAndReturn;
 constexpr auto pushFirstArgument = std::byte{0x10};
 constexpr auto popTop = std::byte{0x87};
 constexpr std::array ifTrueAndReturn{
-    std::byte{0x20}, std::byte{0x99}, std::byte{0x21},
-    std::byte{0x7C}, std::byte{0x22}, std::byte{0x7C},
+    std::byte{0x20}, std::byte{0xAC}, std::byte{0x03}, // Jump past the true path when false.
+    std::byte{0x21}, std::byte{0xA4}, std::byte{0x01}, // Skip the nil literal when true.
+    std::byte{0x22}, std::byte{0x7C},
 };
 
 void compilesSmallIntegerYourself() {
@@ -120,6 +121,55 @@ void compilesSmallIntegerAddition() {
     }
 }
 
+void compilesGroupedAndChainedExpressions() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{"2 + 3 * 4", 20},
+        std::pair{"2 + (3 * 4)", 14},
+        std::pair{"((2 + 3) * (4 - 1)) yourself", 15},
+        std::pair{"2 yourself yourself + 3 yourself * 4", 20},
+        std::pair{"2*-3", -6},
+        std::pair{"-7 // 3", -3},
+        std::pair{"-7 \\\\ 3", 2},
+        std::pair{"(3 < 5 ifTrue: [ 1 + 2 ]) * 2", 6},
+        std::pair{"true ifTrue: [ 3 < 5 ifTrue: [ 1 + 2 ] ]", 3},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        const auto result = st80::executeMethod(heap, method);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("Wrong SmallInteger result for " + std::string{source});
+        }
+    }
+}
+
+void compilesComparisonsAndSingletons() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const std::array cases{
+        std::pair{"true", objects.trueObject},
+        std::pair{"false yourself", objects.falseObject},
+        std::pair{"nil yourself", objects.nilObject},
+        std::pair{"3 < 5", objects.trueObject},
+        std::pair{"2 + 3 > 5", objects.falseObject},
+        std::pair{"5 <= 5", objects.trueObject},
+        std::pair{"3 >= 5", objects.falseObject},
+        std::pair{"(2 + 3) = 5", objects.trueObject},
+        std::pair{"3 ~= 5", objects.trueObject},
+        std::pair{"(3 < 5) == true", objects.trueObject},
+        std::pair{"nil == nil", objects.trueObject},
+        std::pair{"true = false", objects.falseObject},
+        std::pair{"false ifTrue: [ 9223372036854775807 + 1 ]", objects.nilObject},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        if (st80::executeMethod(heap, method) != expected) {
+            throw std::runtime_error("Wrong singleton result for " + std::string{source});
+        }
+    }
+}
+
 void compilesIfTrueWithTrueReceiver() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -153,17 +203,19 @@ void rejectsInvalidBootstrapExpressions() {
     const auto objects = st80::bootstrap(heap);
     constexpr std::array invalidExpressions{
         std::pair{"yourself", "Expected a decimal SmallInteger literal"},
-        std::pair{"42x", "Expected a decimal SmallInteger literal"},
+        std::pair{"42x", "Unsupported unary message"},
         std::pair{"9223372036854775808", "SmallInteger literal out of range"},
-        std::pair{"42 yourself yourself", "Expected yourself, + or - after the SmallInteger literal"},
+        std::pair{"42 unknown", "Unsupported unary message"},
         std::pair{"1 +", "Expected a decimal SmallInteger literal"},
-        std::pair{"1 + 2.5", "Expected a decimal SmallInteger literal"},
-        std::pair{"true", "Expected ifTrue: after the Boolean literal"},
-        std::pair{"false yourself", "Expected ifTrue: after the Boolean literal"},
+        std::pair{"1 + 2.5", "Unexpected text after expression"},
+        std::pair{"2 + (3 * 4", "Expected a closing parenthesis"},
+        std::pair{"2 + ()", "Expected a decimal SmallInteger literal"},
+        std::pair{"2 + 3)", "Unexpected text after expression"},
+        std::pair{"false ifFalse: [ 42 ]", "Unexpected text after expression"},
         std::pair{"true ifTrue: 42 ]", "Expected a bracketed block after ifTrue:"},
         std::pair{"false ifTrue: [ 42", "Expected a bracketed block after ifTrue:"},
         std::pair{"true ifTrue: []", "Expected a decimal SmallInteger literal"},
-        std::pair{"false ifTrue: [ 42x ]", "Expected a decimal SmallInteger literal"},
+        std::pair{"false ifTrue: [ 42x ]", "Unsupported unary message"},
     };
 
     for (const auto& [source, expectedError] : invalidExpressions) {
@@ -176,6 +228,43 @@ void rejectsInvalidBootstrapExpressions() {
             throw;
         }
         throw std::runtime_error("Expected compilation to fail for " + std::string{source});
+    }
+}
+
+void enforcesBootstrapExpressionLimits() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    std::string sum = "1";
+    for (unsigned index = 0; index < 62; ++index) {
+        sum += " + 1";
+    }
+    const auto sumMethod = st80::compileBootstrapExpression(heap, objects, sum);
+    if (heap.smallIntegerValue(st80::executeMethod(heap, sumMethod)) != 63) {
+        throw std::runtime_error("Expected a sum using all 64 literal slots");
+    }
+
+    std::string block = "false ifTrue: [ 1";
+    for (unsigned index = 0; index < 1020; ++index) {
+        block += " yourself";
+    }
+    const auto blockMethod = st80::compileBootstrapExpression(heap, objects, block + " ]");
+    expectResult(heap, blockMethod, objects.nilObject, "A long false jump must skip the whole ifTrue: block");
+
+    const std::array cases{
+        std::pair{sum + " + 1", "Too many literals in bootstrap expression"},
+        std::pair{block + " yourself ]", "ifTrue: block exceeds the Blue Book jump range"},
+        std::pair{std::string(128, '(') + "1" + std::string(128, ')'), "Bootstrap expression is nested too deeply"},
+    };
+    for (const auto& [source, expected] : cases) {
+        try {
+            static_cast<void>(st80::compileBootstrapExpression(heap, objects, source));
+        } catch (const st80::BootstrapSourceError& error) {
+            if (std::string_view{error.what()} == expected) {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected the compiler to report an expression limit");
     }
 }
 
@@ -229,6 +318,7 @@ void rejectsInvalidBootstrapScannerSource() {
         std::pair{"firstByteOf: text\n    ^other byteAt: 1", expectedMethod},
         std::pair{"firstByteOf: text\n    ^text at: 1", expectedMethod},
         std::pair{"firstByteOf: text\n    ^text byteAt: nope", "Expected a decimal SmallInteger literal"},
+        std::pair{"firstByteOf: text\n    ^text byteAt: 1x", "Expected a decimal SmallInteger literal"},
     };
 
     for (const auto& [source, expectedError] : invalidMethods) {
@@ -528,6 +618,9 @@ void runsSmalltalkReplUntilEof() {
     constexpr std::array cases{
         std::pair{"1 + 2\n2 + 3", "st80v0.1> 3\nst80v0.1> 5\nst80v0.1> "},
         std::pair{"42+1\n", "st80v0.1> 43\nst80v0.1> "},
+        std::pair{"2 + 3 * 4\n2 + (3 * 4)\n3 < 5\n5 < 3\nnil\n3 > 5 ifTrue: [ 42 ]\n",
+                  "st80v0.1> 20\nst80v0.1> 14\nst80v0.1> true\nst80v0.1> false\nst80v0.1> nil\n"
+                  "st80v0.1> nil\nst80v0.1> "},
         std::pair{"42-1\n-42--1\n1-1", "st80v0.1> 41\nst80v0.1> -41\nst80v0.1> 0\nst80v0.1> "},
         std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"\n\n42+1\n", "st80v0.1> st80v0.1> st80v0.1> 43\nst80v0.1> "},
@@ -874,9 +967,12 @@ int main(int argc, char* argv[]) {
         TestCase{"compilesBootstrapMethodStringLiterals", compilesBootstrapMethodStringLiterals},
         TestCase{"rejectsUnterminatedBootstrapStringLiteral", rejectsUnterminatedBootstrapStringLiteral},
         TestCase{"compilesSmallIntegerAddition", compilesSmallIntegerAddition},
+        TestCase{"compilesGroupedAndChainedExpressions", compilesGroupedAndChainedExpressions},
+        TestCase{"compilesComparisonsAndSingletons", compilesComparisonsAndSingletons},
         TestCase{"compilesIfTrueWithTrueReceiver", compilesIfTrueWithTrueReceiver},
         TestCase{"compilesIfTrueWithFalseReceiver", compilesIfTrueWithFalseReceiver},
         TestCase{"rejectsInvalidBootstrapExpressions", rejectsInvalidBootstrapExpressions},
+        TestCase{"enforcesBootstrapExpressionLimits", enforcesBootstrapExpressionLimits},
         TestCase{"loadsFirstByteOfFromSmalltalkSource", loadsFirstByteOfFromSmalltalkSource},
         TestCase{"compilesScannerIndexFromSource", compilesScannerIndexFromSource},
         TestCase{"rejectsInvalidBootstrapScannerSource", rejectsInvalidBootstrapScannerSource},

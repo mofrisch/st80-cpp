@@ -1,9 +1,10 @@
 #include "bootstrap.hpp"
-#include "SmallIntegerMethods.hpp"
+#include "KernelMethods.hpp"
 #include "bootstrap_compiler.hpp"
 #include "primitives.hpp"
 
 #include <array>
+#include <span>
 #include <utility>
 
 namespace st80 {
@@ -26,15 +27,19 @@ BootstrapObjects bootstrap(Heap& heap) {
     const auto yourselfSelector = heap.newInstance({}, 0);
     const auto additionSelector = heap.newInstance({}, 0);
     const auto subtractionSelector = heap.newInstance({}, 0);
+    const auto multiplicationSelector = heap.newInstance({}, 0);
     const auto equalitySelector = heap.newInstance({}, 0);
+    const auto notEqualSelector = heap.newInstance({}, 0);
     const auto lessThanSelector = heap.newInstance({}, 0);
+    const auto greaterThanSelector = heap.newInstance({}, 0);
+    const auto lessThanOrEqualSelector = heap.newInstance({}, 0);
+    const auto greaterThanOrEqualSelector = heap.newInstance({}, 0);
     const auto floorDivideSelector = heap.newInstance({}, 0);
     const auto moduloSelector = heap.newInstance({}, 0);
 
     const auto identitySelector = heap.newInstance({}, 0);
     const auto identityMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
-    heap.installMethod(heap.classOf(nilObject), identitySelector, identityMethod);
 
     const auto terminalInputClass = heap.newInstance({}, 0);
     const auto standardInput = heap.newInstance(terminalInputClass, 0);
@@ -57,12 +62,6 @@ BootstrapObjects bootstrap(Heap& heap) {
     const auto evaluateSelector = heap.newInstance({}, 0);
     const auto invalidExpressionClass = heap.newInstance({}, 0);
     const auto invalidExpression = heap.newInstance(invalidExpressionClass, 0);
-    // Keep the expression compiler's bindings with this method so they survive another bootstrap.
-    const auto evaluateMethod = heap.newCompiledMethod(
-        {}, std::array{smallIntegerClass, yourselfSelector, additionSelector, nilObject, trueObject, falseObject,
-                       invalidExpression, subtractionSelector},
-        {}, std::to_underlying(Primitive::bootstrapEvaluate));
-    heap.installMethod(stringClass, evaluateSelector, evaluateMethod);
 
     const auto byteWriteBufferMetaclass = heap.newInstance({}, 0);
     const auto byteWriteBufferClass = heap.newInstance(byteWriteBufferMetaclass, 1);
@@ -93,6 +92,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .yourselfSelector = yourselfSelector,
         .additionSelector = additionSelector,
         .subtractionSelector = subtractionSelector,
+        .multiplicationSelector = multiplicationSelector,
         .nilObject = nilObject,
         .trueObject = trueObject,
         .falseObject = falseObject,
@@ -103,6 +103,10 @@ BootstrapObjects bootstrap(Heap& heap) {
         .identitySelector = identitySelector,
         .equalitySelector = equalitySelector,
         .lessThanSelector = lessThanSelector,
+        .greaterThanSelector = greaterThanSelector,
+        .lessThanOrEqualSelector = lessThanOrEqualSelector,
+        .greaterThanOrEqualSelector = greaterThanOrEqualSelector,
+        .notEqualSelector = notEqualSelector,
         .floorDivideSelector = floorDivideSelector,
         .moduloSelector = moduloSelector,
         .byteWriteBufferClass = byteWriteBufferClass,
@@ -124,6 +128,30 @@ BootstrapObjects bootstrap(Heap& heap) {
     for (const auto source : smallIntegerMethods) {
         static_cast<void>(loadBootstrapMethod(heap, objects, smallIntegerClass, source));
     }
+    // Lookup has no inheritance yet. Share Object's methods across the singleton classes.
+    const auto yourselfMethod = heap.lookupMethod(smallIntegerClass, yourselfSelector).value();
+    const std::array singletonMethods{
+        std::pair{heap.classOf(trueObject), std::span<const std::string_view>{trueMethods}},
+        std::pair{heap.classOf(falseObject), std::span<const std::string_view>{falseMethods}},
+        std::pair{heap.classOf(nilObject), std::span<const std::string_view>{undefinedObjectMethods}},
+    };
+    for (const auto& [klass, methods] : singletonMethods) {
+        heap.installMethod(klass, yourselfSelector, yourselfMethod);
+        heap.installMethod(klass, identitySelector, identityMethod);
+        heap.installMethod(klass, equalitySelector, identityMethod);
+        for (const auto source : methods) {
+            static_cast<void>(loadBootstrapMethod(heap, objects, klass, source));
+        }
+    }
+
+    // Keep the expression compiler's bindings with this method so they survive another bootstrap.
+    std::array<Oop, bootstrapExpressionBindings.size()> bindings;
+    for (std::size_t index = 0; index < bindings.size(); ++index) {
+        bindings[index] = objects.*bootstrapExpressionBindings[index];
+    }
+    const auto evaluateMethod = heap.newCompiledMethod(
+        {}, bindings, {}, std::to_underlying(Primitive::bootstrapEvaluate));
+    heap.installMethod(stringClass, evaluateSelector, evaluateMethod);
     return objects;
 }
 

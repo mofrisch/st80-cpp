@@ -2,6 +2,7 @@
 
 #include "bootstrap.hpp"
 
+#include <array>
 #include <stdexcept>
 #include <string_view>
 
@@ -10,6 +11,28 @@ namespace st80 {
 class BootstrapSourceError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+};
+
+// String>>evaluate stores these bindings in its method's literal frame.
+inline constexpr std::array bootstrapExpressionBindings{
+    &BootstrapObjects::smallIntegerClass,
+    &BootstrapObjects::yourselfSelector,
+    &BootstrapObjects::nilObject,
+    &BootstrapObjects::trueObject,
+    &BootstrapObjects::falseObject,
+    &BootstrapObjects::invalidExpression,
+    &BootstrapObjects::additionSelector,
+    &BootstrapObjects::subtractionSelector,
+    &BootstrapObjects::multiplicationSelector,
+    &BootstrapObjects::moduloSelector,
+    &BootstrapObjects::floorDivideSelector,
+    &BootstrapObjects::identitySelector,
+    &BootstrapObjects::equalitySelector,
+    &BootstrapObjects::notEqualSelector,
+    &BootstrapObjects::lessThanSelector,
+    &BootstrapObjects::greaterThanSelector,
+    &BootstrapObjects::lessThanOrEqualSelector,
+    &BootstrapObjects::greaterThanOrEqualSelector,
 };
 
 struct BootstrapScanner {
@@ -34,8 +57,7 @@ struct BootstrapMethod {
 [[nodiscard]] Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
                                       std::string_view source);
 
-// Compiles integer literals, yourself, addition, subtraction, and ifTrue: on a Boolean literal.
-// An ifTrue: block contains a single decimal SmallInteger literal.
+// Compiles literals, parenthesized expressions, yourself, binary sends and inlined ifTrue:.
 // Throws BootstrapSourceError if the source cannot be compiled.
 [[nodiscard]] Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                              std::string_view source);
