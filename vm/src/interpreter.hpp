@@ -11,7 +11,8 @@ enum class Opcode : unsigned char {
     sendUnary = 0x03,  // Followed by a selector literal index. Replaces receiver with result.
     sendOne = 0x04,    // Followed by a selector literal index. Replaces receiver and argument with result.
     pushArgument = 0x05, // Followed by a zero-based argument index.
-    pushReceiver = 0x06  // Pushes the receiver of this invocation (Smalltalk self).
+    pushReceiver = 0x06, // Pushes the receiver of this invocation (Smalltalk self).
+    pushField = 0x07     // Followed by a zero-based field index in the receiver.
 };
 
 // Runs the entry method's bytecodes without a receiver or arguments.

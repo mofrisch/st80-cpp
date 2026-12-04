@@ -49,6 +49,7 @@ public:
 
     // These views remain valid until the heap is destroyed, even when it grows.
     [[nodiscard]] std::span<Oop> fields(Oop object);
+    [[nodiscard]] std::span<const Oop> fields(Oop object) const;
     [[nodiscard]] std::span<const Oop> literals(Oop method) const;
     [[nodiscard]] std::span<const std::byte> bytecodes(Oop method) const;
 

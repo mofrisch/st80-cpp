@@ -54,6 +54,13 @@ Oop executeMethod(const Heap& heap, Oop method, Oop receiver, std::span<const Oo
             }
             stack.push_back(receiver);
             break;
+        case Opcode::pushField:
+            if (receiver == Oop{}) {
+                throw std::runtime_error("PushField requires a receiver");
+            }
+            stack.push_back(readOperand(heap.fields(receiver), "PushField requires a field index",
+                                        "Field index out of range"));
+            break;
         case Opcode::sendUnary:
         case Opcode::sendOne: {
             const bool unary = opcode == Opcode::sendUnary;

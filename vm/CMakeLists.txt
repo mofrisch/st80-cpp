@@ -55,6 +55,8 @@ if(BUILD_TESTING)
         dispatchesOnCurrentReceiverClass
         rejectsInvalidSends
         yourselfReturnsEachReceiver
+        valueReturnsEachReceiversFirstField
+        rejectsInvalidFieldAccess
         passesArgumentToBytecode
         replacesSendOperandsWithResult
         returnsClassFromPrimitive

@@ -58,6 +58,10 @@ std::span<Oop> Heap::fields(Oop object) {
     return slots(block(object, Format::instance));
 }
 
+std::span<const Oop> Heap::fields(Oop object) const {
+    return slots(block(object, Format::instance));
+}
+
 std::span<const Oop> Heap::literals(Oop method) const {
     return slots(block(method, Format::compiledMethod));
 }

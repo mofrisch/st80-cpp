@@ -15,6 +15,7 @@ using st80::Opcode;
 constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
 constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
 constexpr auto pushReceiver = static_cast<std::byte>(Opcode::pushReceiver);
+constexpr auto pushField = static_cast<std::byte>(Opcode::pushField);
 constexpr auto sendUnary = static_cast<std::byte>(Opcode::sendUnary);
 constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
 constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
@@ -22,6 +23,7 @@ constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
 constexpr std::array returnLiteral{pushLiteral, std::byte{0}, returnTop};
 constexpr std::array returnArgument{pushArgument, std::byte{0}, returnTop};
 constexpr std::array returnReceiver{pushReceiver, returnTop};
+constexpr std::array returnFirstField{pushField, std::byte{0}, returnTop};
 constexpr std::array sendUnaryAndReturn{pushLiteral, std::byte{0}, sendUnary, std::byte{1}, returnTop};
 constexpr std::array sendOneAndReturn{pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
                                       sendOne, std::byte{2}, returnTop};
@@ -67,6 +69,7 @@ void rejectsInvalidEntryBytecode() {
     expectFailure(heap, std::array{pushArgument}, "PushArgument requires an argument index");
     expectFailure(heap, returnArgument, "Argument index out of range");
     expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
+    expectFailure(heap, returnFirstField, "PushField requires a receiver");
     expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
     expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
     expectFailure(heap, std::array{pushLiteral, std::byte{0}}, "Method ended without ReturnTop",
@@ -123,6 +126,45 @@ void yourselfReturnsEachReceiver() {
             {}, std::array{receiver, yourselfSelector}, sendUnaryAndReturn);
         expectResult(heap, caller, receiver, "Yourself must return the receiver of each send");
     }
+}
+
+void valueReturnsEachReceiversFirstField() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto valueSelector = heap.newInstance({}, 0);
+    const auto valueMethod = heap.newCompiledMethod({}, {}, returnFirstField);
+    heap.installMethod(klass, valueSelector, valueMethod);
+
+    const auto firstReceiver = heap.newInstance(klass, 1);
+    const auto secondReceiver = heap.newInstance(klass, 1);
+    const auto firstValue = heap.newInstance({}, 0);
+    const auto secondValue = heap.newInstance({}, 0);
+    heap.fields(firstReceiver)[0] = firstValue;
+    heap.fields(secondReceiver)[0] = secondValue;
+
+    const auto firstCaller = heap.newCompiledMethod(
+        {}, std::array{firstReceiver, valueSelector}, sendUnaryAndReturn);
+    const auto secondCaller = heap.newCompiledMethod(
+        {}, std::array{secondReceiver, valueSelector}, sendUnaryAndReturn);
+    expectResult(heap, firstCaller, firstValue, "Value must read field 0 of the first receiver");
+    expectResult(heap, secondCaller, secondValue, "Value must read field 0 of the second receiver");
+}
+
+void rejectsInvalidFieldAccess() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 1);
+    const auto selector = heap.newInstance({}, 0);
+    const std::array literals{receiver, selector};
+
+    const auto missingIndex = heap.newCompiledMethod({}, {}, std::array{pushField});
+    heap.installMethod(klass, selector, missingIndex);
+    expectFailure(heap, sendUnaryAndReturn, "PushField requires a field index", literals);
+
+    const std::array outOfRangeCode{pushField, std::byte{1}, returnTop};
+    const auto outOfRange = heap.newCompiledMethod({}, {}, outOfRangeCode);
+    heap.installMethod(klass, selector, outOfRange);
+    expectFailure(heap, sendUnaryAndReturn, "Field index out of range", literals);
 }
 
 void passesArgumentToBytecode() {
@@ -211,6 +253,8 @@ int main(int argc, char* argv[]) {
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
+        TestCase{"valueReturnsEachReceiversFirstField", valueReturnsEachReceiversFirstField},
+        TestCase{"rejectsInvalidFieldAccess", rejectsInvalidFieldAccess},
         TestCase{"passesArgumentToBytecode", passesArgumentToBytecode},
         TestCase{"replacesSendOperandsWithResult", replacesSendOperandsWithResult},
         TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
