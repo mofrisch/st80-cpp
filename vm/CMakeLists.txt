@@ -34,7 +34,8 @@ if(BUILD_TESTING)
             "discover_vm_tests(${suite} [==[${source}]==] [==[$<TARGET_FILE:${target}>]==])\n")
     endforeach()
     target_compile_definitions(st80_bootstrap_compiler_test PRIVATE
-        ST80_SCANNER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/firstByteOf.st")
+        ST80_SCANNER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/firstByteOf.st"
+        ST80_SECOND_BYTE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/secondByteFrom.st")
 
     # CTest needs a fixed include path. Multi-config builds have separate test executables.
     set(vm_test_include "${CMAKE_CURRENT_BINARY_DIR}/vm-tests.cmake")

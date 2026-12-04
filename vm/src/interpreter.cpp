@@ -105,6 +105,12 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             stack.resize(receiverIndex + 1);
             break;
         }
+        case Opcode::popTop:
+            if (stack.empty()) {
+                throw std::runtime_error("PopTop requires a value on the stack");
+            }
+            stack.pop_back();
+            break;
         case Opcode::returnTop:
             if (stack.empty()) {
                 throw std::runtime_error("ReturnTop requires a value on the stack");

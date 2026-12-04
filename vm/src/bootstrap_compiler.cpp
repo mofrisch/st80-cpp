@@ -7,14 +7,17 @@
 #include <cstdint>
 #include <stdexcept>
 #include <system_error>
+#include <vector>
 
 namespace st80 {
 namespace {
 
 constexpr std::string_view whitespace = " \t\r\n\f\v";
+constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
 constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
 constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
 constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
+constexpr auto sendUnary = static_cast<std::byte>(Opcode::sendUnary);
 
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(whitespace);
@@ -35,10 +38,20 @@ bool consumePrefix(std::string_view& source, std::string_view prefix) {
 
 std::string_view readIdentifier(std::string_view& source) {
     constexpr std::string_view characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    constexpr std::string_view digits = "0123456789";
     source = trim(source);
+    if (source.empty() || digits.contains(source.front())) {
+        return {};
+    }
     const auto identifier = source.substr(0, source.find_first_not_of(characters));
     source.remove_prefix(identifier.size());
     return identifier;
+}
+
+std::string_view readMethodArgument(std::string_view& source) {
+    constexpr std::array<std::string_view, 5> reserved{"self", "super", "true", "false", "nil"};
+    const auto argument = readIdentifier(source);
+    return std::ranges::find(reserved, argument) == reserved.end() ? argument : std::string_view{};
 }
 
 std::int64_t parseSmallInteger(std::string_view literal) {
@@ -83,6 +96,14 @@ Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
     return heap.newCompiledMethod({}, std::array{condition, result, objects.nilObject}, bytecodes);
 }
 
+BootstrapMethod installBootstrapMethod(Heap& heap, Oop method) {
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto selector = heap.newInstance({}, 0);
+    heap.installMethod(klass, selector, method);
+    return {receiver, selector};
+}
+
 } // namespace
 
 BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
@@ -92,29 +113,59 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
         throw std::runtime_error(invalidMethod);
     }
 
-    constexpr std::string_view digits = "0123456789";
-    constexpr std::array<std::string_view, 5> reserved{"self", "super", "true", "false", "nil"};
-    const auto argument = readIdentifier(source);
-    if (argument.empty() || digits.contains(argument.front()) ||
-        std::ranges::find(reserved, argument) != reserved.end() || !consumePrefix(source, "^") ||
+    const auto argument = readMethodArgument(source);
+    if (argument.empty() || !consumePrefix(source, "^") ||
         readIdentifier(source) != argument || !consumePrefix(source, "byteAt:")) {
         throw std::runtime_error(invalidMethod);
     }
 
     const auto index = parseSmallInteger(trim(source));
     const auto indexLiteral = heap.newSmallInteger(objects.smallIntegerClass, index);
-    constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
     constexpr std::array bytecodes{
         pushArgument, std::byte{0}, pushLiteral, std::byte{0}, sendOne, std::byte{1}, returnTop,
     };
     const auto method = heap.newCompiledMethod({}, std::array{indexLiteral, objects.byteAtSelector},
                                                bytecodes);
 
-    const auto scannerClass = heap.newInstance({}, 0);
-    const auto receiver = heap.newInstance(scannerClass, 0);
-    const auto firstByteOfSelector = heap.newInstance({}, 0);
-    heap.installMethod(scannerClass, firstByteOfSelector, method);
-    return {receiver, firstByteOfSelector};
+    const auto scanner = installBootstrapMethod(heap, method);
+    return {scanner.receiver, scanner.selector};
+}
+
+BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
+                                    std::string_view source) {
+    constexpr auto invalidMethod = "Expected a one-argument method ending with a nextByte return";
+    if (readIdentifier(source).empty() || !source.starts_with(':')) {
+        throw std::runtime_error(invalidMethod);
+    }
+    source.remove_prefix(1);
+    const auto argument = readMethodArgument(source);
+    if (argument.empty()) {
+        throw std::runtime_error(invalidMethod);
+    }
+
+    constexpr auto popTop = static_cast<std::byte>(Opcode::popTop);
+    std::vector<std::byte> bytecodes;
+    while (true) {
+        const auto returns = consumePrefix(source, "^");
+        if (readIdentifier(source) != argument || readIdentifier(source) != "nextByte") {
+            throw std::runtime_error(invalidMethod);
+        }
+        bytecodes.insert(bytecodes.end(), {pushArgument, std::byte{0}, sendUnary, std::byte{0}});
+
+        const auto hasPeriod = consumePrefix(source, ".");
+        if (returns) {
+            if (!trim(source).empty()) {
+                throw std::runtime_error(invalidMethod);
+            }
+            bytecodes.push_back(returnTop);
+            const auto method = heap.newCompiledMethod({}, std::array{objects.nextByteSelector}, bytecodes);
+            return installBootstrapMethod(heap, method);
+        }
+        if (!hasPeriod) {
+            throw std::runtime_error(invalidMethod);
+        }
+        bytecodes.push_back(popTop);
+    }
 }
 
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
@@ -150,7 +201,6 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
         return heap.newCompiledMethod({}, std::array{integer}, bytecodes);
     }
 
-    constexpr auto sendUnary = static_cast<std::byte>(Opcode::sendUnary);
     constexpr std::array bytecodes{pushLiteral, std::byte{0}, sendUnary, std::byte{1}, returnTop};
     return heap.newCompiledMethod({}, std::array{integer, objects.yourselfSelector}, bytecodes);
 }

@@ -15,7 +15,8 @@ enum class Opcode : unsigned char {
     pushArgument = 0x05, // Followed by a zero-based argument index.
     pushReceiver = 0x06, // Pushes the receiver of this invocation (Smalltalk self).
     pushField = 0x07,    // Followed by a zero-based field index in the receiver.
-    jumpIfFalse = 0x08   // Pops a Boolean and skips the given number of bytes if false.
+    jumpIfFalse = 0x08,  // Pops a Boolean and skips the given number of bytes if false.
+    popTop = 0x09        // Discards the object at the top of this invocation's stack.
 };
 
 // Runs the entry method's bytecodes without a receiver or arguments.

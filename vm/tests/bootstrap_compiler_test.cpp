@@ -1,6 +1,7 @@
 #include "bootstrap.hpp"
 #include "bootstrap_compiler.hpp"
 #include "interpreter_test_support.hpp"
+#include "primitives.hpp"
 #include "test_runner.hpp"
 
 #include <algorithm>
@@ -8,6 +9,8 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,6 +24,7 @@ using st80::test::pushLiteral;
 using st80::test::returnLiteral;
 using st80::test::returnTop;
 using st80::test::sendOneAndReturn;
+using st80::test::sendUnary;
 using st80::test::sendUnaryAndReturn;
 
 constexpr auto jumpIfFalse = static_cast<std::byte>(st80::Opcode::jumpIfFalse);
@@ -156,13 +160,16 @@ void expectScannerByte(std::string_view source, std::int64_t expectedByte) {
     }
 }
 
-void loadsFirstByteOfFromSmalltalkSource() {
-    std::ifstream file{ST80_SCANNER_SOURCE_PATH};
+std::string readSmalltalkSource(const char* path) {
+    std::ifstream file{path};
     if (!file) {
-        throw std::runtime_error("Could not open the bootstrap scanner source file");
+        throw std::runtime_error("Could not open Smalltalk source file " + std::string{path});
     }
-    const std::string source{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
-    expectScannerByte(source, 52);
+    return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+}
+
+void loadsFirstByteOfFromSmalltalkSource() {
+    expectScannerByte(readSmalltalkSource(ST80_SCANNER_SOURCE_PATH), 52);
 }
 
 void compilesScannerIndexFromSource() {
@@ -197,6 +204,83 @@ void rejectsInvalidBootstrapScannerSource() {
     }
 }
 
+void expectInputMethodByte(std::string_view source, const std::string& input,
+                           std::int64_t expectedByte, std::span<const std::byte> expectedCode) {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto loaded = st80::loadBootstrapMethod(heap, objects, source);
+    const auto method = heap.lookupMethod(heap.classOf(loaded.receiver), loaded.selector);
+    if (!method || !std::ranges::equal(heap.bytecodes(*method), expectedCode)) {
+        throw std::runtime_error("Expected a popTop between consecutive input reads");
+    }
+
+    std::istringstream stream{input};
+    const st80::TerminalInput terminalInput{stream, objects.smallIntegerClass, objects.nilObject};
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{loaded.receiver, objects.standardInput, loaded.selector}, sendOneAndReturn);
+    const auto result = st80::executeMethod(heap, caller, terminalInput);
+
+    if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expectedByte) {
+        throw std::runtime_error("Expected a SmallInteger byte value of " + std::to_string(expectedByte));
+    }
+    if (stream.peek() != std::istream::traits_type::eof()) {
+        throw std::runtime_error("Expected the method to consume every input byte");
+    }
+}
+
+void loadsSecondByteFromSmalltalkSource() {
+    constexpr auto pushArgument = static_cast<std::byte>(st80::Opcode::pushArgument);
+    constexpr auto popTop = static_cast<std::byte>(st80::Opcode::popTop);
+    constexpr std::array bytecodes{
+        pushArgument, std::byte{0}, sendUnary, std::byte{0}, popTop,
+        pushArgument, std::byte{0}, sendUnary, std::byte{0}, returnTop,
+    };
+    expectInputMethodByte(readSmalltalkSource(ST80_SECOND_BYTE_SOURCE_PATH), "42", 50, bytecodes);
+}
+
+void compilesThreeInputStatements() {
+    constexpr auto pushArgument = static_cast<std::byte>(st80::Opcode::pushArgument);
+    constexpr auto popTop = static_cast<std::byte>(st80::Opcode::popTop);
+    constexpr std::array bytecodes{
+        pushArgument, std::byte{0}, sendUnary, std::byte{0}, popTop,
+        pushArgument, std::byte{0}, sendUnary, std::byte{0}, popTop,
+        pushArgument, std::byte{0}, sendUnary, std::byte{0}, returnTop,
+    };
+    constexpr std::string_view source =
+        "thirdByteFrom: stream\n    stream nextByte.\n    stream nextByte.\n    ^stream nextByte.";
+    expectInputMethodByte(source, "123", 51, bytecodes);
+}
+
+void rejectsInvalidBootstrapMethodSource() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::string_view expectedError = "Expected a one-argument method ending with a nextByte return";
+    constexpr std::array invalidMethods{
+        "2byteFrom: input\n    ^input nextByte",
+        "secondByteFrom input\n    ^input nextByte",
+        "secondByteFrom : input\n    ^input nextByte",
+        "secondByteFrom:",
+        "secondByteFrom: self\n    ^self nextByte",
+        "secondByteFrom: input\n    ^other nextByte",
+        "secondByteFrom: input\n    ^input yourself",
+        "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
+        "secondByteFrom: input\n    input nextByte.",
+        "secondByteFrom: input\n    ^input nextByte. input nextByte",
+    };
+
+    for (const auto* source : invalidMethods) {
+        try {
+            static_cast<void>(st80::loadBootstrapMethod(heap, objects, source));
+        } catch (const std::runtime_error& error) {
+            if (std::string_view{error.what()} == expectedError) {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected method loading to fail for " + std::string{source});
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -211,6 +295,9 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsFirstByteOfFromSmalltalkSource", loadsFirstByteOfFromSmalltalkSource},
         TestCase{"compilesScannerIndexFromSource", compilesScannerIndexFromSource},
         TestCase{"rejectsInvalidBootstrapScannerSource", rejectsInvalidBootstrapScannerSource},
+        TestCase{"loadsSecondByteFromSmalltalkSource", loadsSecondByteFromSmalltalkSource},
+        TestCase{"compilesThreeInputStatements", compilesThreeInputStatements},
+        TestCase{"rejectsInvalidBootstrapMethodSource", rejectsInvalidBootstrapMethodSource},
     };
     return st80::test::runTests(argc, argv, cases);
 }

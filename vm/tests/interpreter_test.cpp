@@ -29,6 +29,7 @@ constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
 constexpr auto pushReceiver = static_cast<std::byte>(Opcode::pushReceiver);
 constexpr auto pushField = static_cast<std::byte>(Opcode::pushField);
 constexpr auto jumpIfFalse = static_cast<std::byte>(Opcode::jumpIfFalse);
+constexpr auto popTop = static_cast<std::byte>(Opcode::popTop);
 
 constexpr std::array returnArgument{pushArgument, std::byte{0}, returnTop};
 constexpr std::array returnReceiver{pushReceiver, returnTop};
@@ -57,6 +58,16 @@ void returnsTopLiteral() {
     const auto method = heap.newCompiledMethod({}, std::array{first, second}, code);
 
     expectResult(heap, method, second, "Expected the last pushed literal");
+}
+
+void discardsOnlyTopValue() {
+    Heap heap;
+    const auto first = heap.newInstance({}, 0);
+    const auto second = heap.newInstance({}, 0);
+    const std::array code{pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, popTop, returnTop};
+    const auto method = heap.newCompiledMethod({}, std::array{first, second}, code);
+
+    expectResult(heap, method, first, "PopTop must leave the preceding value on the stack");
 }
 
 void jumpsOnlyForFalse() {
@@ -122,6 +133,7 @@ void rejectsInvalidEntryBytecode() {
     expectFailure(heap, returnArgument, "Argument index out of range");
     expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
     expectFailure(heap, returnFirstField, "PushField requires a receiver");
+    expectFailure(heap, std::array{popTop}, "PopTop requires a value on the stack");
     expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
     expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
     expectFailure(heap, std::array{pushLiteral, std::byte{0}}, "Method ended without ReturnTop",
@@ -305,6 +317,7 @@ int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"returnsTopLiteral", returnsTopLiteral},
+        TestCase{"discardsOnlyTopValue", discardsOnlyTopValue},
         TestCase{"jumpsOnlyForFalse", jumpsOnlyForFalse},
         TestCase{"consumesConditionalJumpOperand", consumesConditionalJumpOperand},
         TestCase{"rejectsInvalidConditionalJumps", rejectsInvalidConditionalJumps},
