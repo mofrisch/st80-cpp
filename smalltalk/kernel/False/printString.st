@@ -1,2 +1,2 @@
-printString
+False>>printString
     ^'false'

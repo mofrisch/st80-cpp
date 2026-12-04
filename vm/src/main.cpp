@@ -27,16 +27,14 @@ int main() try {
     st80::Heap heap;
     const auto objects = st80::bootstrap(heap);
     const std::filesystem::path sources{ST80_BOOTSTRAP_SOURCE_DIR};
-    const auto loadMethod = [&](st80::Oop klass, const char* filename) {
-        return st80::loadBootstrapMethod(heap, objects, klass, readBootstrapSource(sources / filename));
+    const auto loadMethod = [&](const char* filename) {
+        return st80::loadQualifiedBootstrapMethod(heap, objects, readBootstrapSource(sources / filename));
     };
 
-    const auto outputClass = heap.classOf(objects.standardOutput);
-    static_cast<void>(loadMethod(objects.byteWriteBufferClass, "readLineFrom.st"));
-    static_cast<void>(loadMethod(heap.classOf(objects.invalidExpression), "invalidExpressionPrintString.st"));
-    static_cast<void>(loadMethod(outputClass, "writeString.st"));
-    static_cast<void>(loadMethod(outputClass, "printResultOf.st"));
-    const auto runFrom = loadMethod(outputClass, "runFrom.st");
+    static_cast<void>(loadMethod("readLineFrom.st"));
+    static_cast<void>(loadMethod("invalidExpressionPrintString.st"));
+    static_cast<void>(loadMethod("printResultOf.st"));
+    const auto runFrom = loadMethod("runFrom.st");
 
     // The entry method sends runFrom: to standardOutput with standardInput as its argument.
     constexpr std::array startRepl{

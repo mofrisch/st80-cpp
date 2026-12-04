@@ -1,0 +1,2 @@
+UndefinedObject>>isNil
+    ^true

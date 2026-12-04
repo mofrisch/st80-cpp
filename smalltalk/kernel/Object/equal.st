@@ -1,0 +1,2 @@
+Object>>= anObject
+    ^self == anObject

@@ -4,13 +4,9 @@
 
 namespace st80 {
 
-inline constexpr std::string_view smallIntegerMethods[]{
-@small_integer_methods@};
-inline constexpr std::string_view trueMethods[]{
-@true_methods@};
-inline constexpr std::string_view falseMethods[]{
-@false_methods@};
-inline constexpr std::string_view undefinedObjectMethods[]{
-@undefined_object_methods@};
+inline constexpr std::string_view kernelHierarchy = R"smalltalk(@kernel_hierarchy@)smalltalk";
+
+inline constexpr std::string_view kernelMethods[]{
+@kernel_methods@};
 
 } // namespace st80

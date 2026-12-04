@@ -1,2 +1,2 @@
-- anInteger
+SmallInteger>>- anInteger
     <primitive: 2>

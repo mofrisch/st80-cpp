@@ -26,16 +26,52 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
                                Oop receiver, std::span<const Oop> arguments,
                                const TerminalInput* input, std::ostream* output, Oop method) {
     switch (primitive) {
-    case Primitive::objectIdentity:
-        if (arguments.size() == 1) {
-            return heap.booleanObject(receiver == arguments.front());
+    case Primitive::objectIdentity: {
+        if (arguments.size() != 1) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        const auto argument = arguments.front();
+        // Smalltalk-80 encodes SmallInteger values in their object pointers.
+        // Equal values therefore have equal identity even though our heap boxes them.
+        const auto identical = receiver == argument ||
+            (heap.isSmallInteger(receiver) && heap.isSmallInteger(argument) &&
+             heap.smallIntegerValue(receiver) == heap.smallIntegerValue(argument));
+        return heap.booleanObject(identical);
+    }
     case Primitive::objectClass:
         if (arguments.empty()) {
             return heap.classOf(receiver);
         }
         return std::nullopt;
+    case Primitive::objectInstVarAt: {
+        if (arguments.size() != 1 || !heap.hasPointerFields(receiver) || !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        const auto index = heap.smallIntegerValue(arguments.front());
+        const auto fields = heap.fields(receiver);
+        if (index < 1 || std::cmp_greater(index, fields.size())) {
+            return std::nullopt;
+        }
+        return fields[static_cast<std::size_t>(index - 1)];
+    }
+    case Primitive::className:
+    case Primitive::classSuperclass: {
+        if (!arguments.empty() || !heap.isClass(receiver)) {
+            return std::nullopt;
+        }
+        if (primitive == Primitive::classSuperclass) {
+            const auto superclass = heap.superclassOf(receiver);
+            return superclass == Oop{} ? heap.nilObject() : superclass;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("Class name requires a mutable heap");
+        }
+        const auto name = heap.className(receiver);
+        if (heap.findClass("Metaclass") == heap.classOf(receiver)) {
+            return allocationHeap->newString(heap.findClass("String").value_or(Oop{}), name);
+        }
+        return allocationHeap->internSymbol(name);
+    }
     case Primitive::smallIntegerAdd:
     case Primitive::smallIntegerSubtract: {
         if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
@@ -67,10 +103,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
     }
     case Primitive::smallIntegerLessThan:
     case Primitive::smallIntegerGreaterThan:
-    case Primitive::smallIntegerLessThanOrEqual:
-    case Primitive::smallIntegerGreaterThanOrEqual:
-    case Primitive::smallIntegerEqual:
-    case Primitive::smallIntegerNotEqual: {
+    case Primitive::smallIntegerEqual: {
         if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
             !heap.isSmallInteger(arguments.front())) {
             return std::nullopt;
@@ -83,12 +116,6 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             return heap.booleanObject(left < right);
         case Primitive::smallIntegerGreaterThan:
             return heap.booleanObject(left > right);
-        case Primitive::smallIntegerLessThanOrEqual:
-            return heap.booleanObject(left <= right);
-        case Primitive::smallIntegerGreaterThanOrEqual:
-            return heap.booleanObject(left >= right);
-        case Primitive::smallIntegerNotEqual:
-            return heap.booleanObject(left != right);
         default:
             return heap.booleanObject(left == right);
         }
@@ -118,7 +145,8 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         return allocationHeap->newSmallInteger(heap.classOf(receiver), left * right);
     }
     case Primitive::smallIntegerModulo:
-    case Primitive::smallIntegerFloorDivide: {
+    case Primitive::smallIntegerFloorDivide:
+    case Primitive::smallIntegerQuotient: {
         if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
             !heap.isSmallInteger(arguments.front())) {
             return std::nullopt;
@@ -129,13 +157,20 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
 
         const auto dividend = heap.smallIntegerValue(receiver);
         const auto divisor = heap.smallIntegerValue(arguments.front());
+        // Both C++ division and remainder overflow for the minimum integer divided by -1.
+        const auto overflows = dividend == std::numeric_limits<std::int64_t>::min() && divisor == -1;
+        if (primitive == Primitive::smallIntegerQuotient) {
+            if (divisor == 0 || overflows) {
+                return std::nullopt;
+            }
+            return allocationHeap->newSmallInteger(heap.classOf(receiver), dividend / divisor);
+        }
         if (divisor == 0) {
             throw std::domain_error("SmallInteger division by zero");
         }
 
         const auto modulo = primitive == Primitive::smallIntegerModulo;
-        // Both C++ division and remainder overflow for the minimum integer divided by -1.
-        if (dividend == std::numeric_limits<std::int64_t>::min() && divisor == -1) {
+        if (overflows) {
             if (!modulo) {
                 throw std::overflow_error("SmallInteger floor division overflow");
             }
@@ -177,12 +212,14 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
         throw std::runtime_error("nextByte failed to read from the input stream");
     }
+    case Primitive::stringAt:
     case Primitive::stringByteAt: {
         if (arguments.size() != 1 || !heap.isString(receiver) ||
             !heap.isSmallInteger(arguments.front())) {
             return std::nullopt;
         }
-        if (allocationHeap == nullptr) {
+        const auto returnsCharacter = primitive == Primitive::stringAt;
+        if (!returnsCharacter && allocationHeap == nullptr) {
             throw std::runtime_error("String byteAt: requires a mutable heap");
         }
 
@@ -190,9 +227,15 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         const auto bytes = heap.stringValue(receiver);
         // Check the one-based index before converting it to a byte offset.
         if (index < 1 || std::cmp_greater(index, bytes.size())) {
+            if (returnsCharacter) {
+                return std::nullopt;
+            }
             throw std::out_of_range("String byteAt: index out of range");
         }
         const auto byte = static_cast<unsigned char>(bytes[static_cast<std::size_t>(index - 1)]);
+        if (returnsCharacter) {
+            return heap.characterObject(byte);
+        }
         return allocationHeap->newSmallInteger(heap.classOf(arguments.front()), byte);
     }
     case Primitive::byteWriteBufferNextPutByte: {
@@ -231,18 +274,18 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         return arguments.front();
     }
     case Primitive::byteWriteBufferNew: {
-        if (!arguments.empty() || receiver == Oop{}) {
+        if (!arguments.empty() || !heap.isClass(receiver) || method == Oop{}) {
             return std::nullopt;
         }
-        // The class-side method supplies the String class through the buffer class's slot.
-        const auto fields = heap.fields(receiver);
-        if (fields.size() != 1) {
+        // The class-side method carries the String class used for the buffer contents.
+        const auto bindings = heap.literals(method);
+        if (bindings.size() != 1) {
             return std::nullopt;
         }
         if (allocationHeap == nullptr) {
             throw std::runtime_error("ByteWriteBuffer new requires a mutable heap");
         }
-        return allocationHeap->newByteWriteBuffer(receiver, fields.front());
+        return allocationHeap->newByteWriteBuffer(receiver, bindings.front());
     }
     case Primitive::bootstrapEvaluate: {
         if (!arguments.empty() || !heap.isString(receiver) || method == Oop{}) {

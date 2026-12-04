@@ -1,0 +1,2 @@
+Magnitude>>> anotherMagnitude
+    ^anotherMagnitude < self

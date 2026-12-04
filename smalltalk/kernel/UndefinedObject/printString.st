@@ -1,2 +1,2 @@
-printString
+UndefinedObject>>printString
     ^'nil'

@@ -1,4 +1,4 @@
-writeString: text
+WriteStream>>writeString: text
     | index count byte |
     index := 0.
     count := text size.

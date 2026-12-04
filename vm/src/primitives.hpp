@@ -14,14 +14,14 @@ enum class Primitive : unsigned int {
     smallIntegerSubtract = 2,
     smallIntegerLessThan = 3,
     smallIntegerGreaterThan = 4,
-    smallIntegerLessThanOrEqual = 5,
-    smallIntegerGreaterThanOrEqual = 6,
     smallIntegerEqual = 7,
-    smallIntegerNotEqual = 8,
     smallIntegerMultiply = 9,
     smallIntegerModulo = 11,
     smallIntegerFloorDivide = 12,
+    smallIntegerQuotient = 13,
     size = 62,
+    stringAt = 63,
+    objectInstVarAt = 73,
     objectIdentity = 110,
     objectClass = 111,
     nextByte = 128, // First implementation-private index in the Blue Book.
@@ -30,7 +30,9 @@ enum class Primitive : unsigned int {
     byteWriteBufferContents = 131,
     terminalOutputNextPutByte = 132,
     byteWriteBufferNew = 133,
-    bootstrapEvaluate = 134
+    bootstrapEvaluate = 134,
+    className = 135,
+    classSuperclass = 136
 };
 
 struct TerminalInput {

@@ -1,0 +1,2 @@
+String>>asString
+    ^self

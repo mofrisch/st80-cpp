@@ -1,0 +1,99 @@
+nil subclass: #Object.
+
+Object subclass: #Behavior.
+Behavior subclass: #ClassDescription.
+ClassDescription subclass: #Class.
+ClassDescription subclass: #Metaclass.
+
+Object subclass: #Magnitude.
+Magnitude subclass: #Character.
+Magnitude subclass: #Date.
+Magnitude subclass: #Time.
+Magnitude subclass: #Number.
+Number subclass: #Float.
+Number subclass: #Fraction.
+Number subclass: #Integer.
+Integer subclass: #LargeNegativeInteger.
+Integer subclass: #LargePositiveInteger.
+Integer subclass: #SmallInteger.
+Magnitude subclass: #LookupKey.
+LookupKey subclass: #Association.
+
+Object subclass: #Link.
+Link subclass: #Process.
+Object subclass: #ProcessorScheduler.
+Object subclass: #Delay.
+Object subclass: #SharedQueue.
+
+Object subclass: #Collection.
+Collection subclass: #SequenceableCollection.
+SequenceableCollection subclass: #LinkedList.
+LinkedList subclass: #Semaphore.
+SequenceableCollection subclass: #ArrayedCollection.
+ArrayedCollection subclass: #Array.
+ArrayedCollection subclass: #Bitmap.
+Bitmap subclass: #DisplayBitmap.
+ArrayedCollection subclass: #RunArray.
+ArrayedCollection subclass: #String.
+String subclass: #Symbol.
+ArrayedCollection subclass: #Text.
+ArrayedCollection subclass: #ByteArray.
+ByteArray subclass: #CompiledMethod.
+SequenceableCollection subclass: #Interval.
+SequenceableCollection subclass: #OrderedCollection.
+OrderedCollection subclass: #SortedCollection.
+Collection subclass: #Bag.
+Collection subclass: #MappedCollection.
+Collection subclass: #Set.
+Set subclass: #Dictionary.
+Dictionary subclass: #IdentityDictionary.
+IdentityDictionary subclass: #MethodDictionary.
+Dictionary subclass: #SystemDictionary.
+
+Object subclass: #Stream.
+Stream subclass: #PositionableStream.
+PositionableStream subclass: #ReadStream.
+PositionableStream subclass: #WriteStream.
+WriteStream subclass: #ReadWriteStream.
+ReadWriteStream subclass: #ExternalStream.
+ExternalStream subclass: #FileStream.
+Stream subclass: #Random.
+Object subclass: #File.
+Object subclass: #FileDirectory.
+Object subclass: #FilePage.
+
+Object subclass: #Boolean.
+Boolean subclass: #False.
+Boolean subclass: #True.
+Object subclass: #UndefinedObject.
+
+Object subclass: #InstructionStream.
+InstructionStream subclass: #ContextPart.
+ContextPart subclass: #MethodContext.
+ContextPart subclass: #BlockContext.
+Object subclass: #Message.
+
+Object subclass: #Point.
+Object subclass: #Rectangle.
+Object subclass: #BitBlt.
+BitBlt subclass: #CharacterScanner.
+BitBlt subclass: #Pen.
+Object subclass: #DisplayObject.
+DisplayObject subclass: #DisplayMedium.
+DisplayMedium subclass: #Form.
+Form subclass: #Cursor.
+Form subclass: #DisplayScreen.
+DisplayObject subclass: #InfiniteForm.
+DisplayObject subclass: #OpaqueForm.
+DisplayObject subclass: #Path.
+Path subclass: #Arc.
+Arc subclass: #Circle.
+Path subclass: #Curve.
+Path subclass: #Line.
+Path subclass: #LinearFit.
+Path subclass: #Spline.
+
+Stream subclass: #TerminalInput.
+WriteStream subclass: #TerminalOutput.
+Object subclass: #InvalidExpression.
+WriteStream subclass: #ByteWriteBuffer.

@@ -1,0 +1,2 @@
+False>>not
+    ^true

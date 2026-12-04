@@ -1,4 +1,4 @@
-printOn: stream
+SmallInteger>>printOn: stream
     | quotient digit |
     (self < 0) ifTrue: [ ^self printNegativeOn: stream ].
     (self < 10) ifTrue: [ ^self printDigitOn: stream ].

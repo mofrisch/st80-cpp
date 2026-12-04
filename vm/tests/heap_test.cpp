@@ -49,6 +49,56 @@ void clearsClassReference() {
     require(heap.classOf(instance) == Oop{}, "Setting an empty class handle must clear the class");
 }
 
+void readsBooleanPayloads() {
+    Heap heap;
+    const auto trueObject = heap.newBoolean({}, true);
+    const auto falseObject = heap.newBoolean({}, false);
+    const auto integer = heap.newSmallInteger({}, 1);
+    require(heap.asBoolean(trueObject) == true && heap.asBoolean(falseObject) == false,
+            "The Boolean payload must preserve both values");
+    require(!heap.asBoolean(integer) && !heap.asBoolean(Oop{}),
+            "Only Boolean payloads can be read as a Boolean");
+}
+
+void registersClassesAndLooksUpInheritedMethods() {
+    Heap heap;
+    const auto root = heap.newClass("Root", {});
+    const auto middle = heap.newClass("Middle", {}, root);
+    const auto leaf = heap.newClass("Leaf", {}, middle);
+    const auto selector = heap.newInstance({}, 0);
+    const auto rootMethod = heap.newCompiledMethod({}, {}, {});
+    const auto leafMethod = heap.newCompiledMethod({}, {}, {});
+    heap.installMethod(root, selector, rootMethod);
+
+    require(heap.isClass(leaf) && heap.findClass("Leaf") == leaf && heap.className(leaf) == "Leaf",
+            "The heap must register the named class object");
+    require(heap.superclassOf(leaf) == middle && heap.superclassOf(root) == Oop{},
+            "Class objects must record their own superclass");
+    require(heap.lookupMethod(leaf, selector) == rootMethod, "Lookup must reach inherited methods");
+
+    heap.installMethod(leaf, selector, leafMethod);
+    require(heap.lookupMethod(leaf, selector) == leafMethod && heap.lookupMethod(middle, selector) == rootMethod,
+            "A subclass override must leave its superclass method intact");
+    require(!heap.findClass("Missing") && !heap.lookupMethod(leaf, root), "Missing classes and methods stay absent");
+}
+
+void rejectsInvalidClassDefinitions() {
+    Heap heap;
+    const auto root = heap.newClass("Root", {});
+    const auto instance = heap.newInstance(root, 0);
+    requireThrows<std::invalid_argument>([&] {
+        static_cast<void>(heap.newClass("", {}));
+    }, "A class must have a name");
+    requireThrows<std::invalid_argument>([&] {
+        static_cast<void>(heap.newClass("Root", {}));
+    }, "A class name must be unique");
+    requireThrows<std::invalid_argument>([&] {
+        static_cast<void>(heap.newClass("Child", {}, instance));
+    }, "A superclass must be a class object");
+    require(heap.findClass("Root") == root && !heap.findClass("Child"),
+            "Invalid class definitions must leave the registry intact");
+}
+
 void initializesInstanceFields() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
@@ -96,6 +146,7 @@ void rejectsInvalidObjectHandles() {
     requireThrows<std::out_of_range>([&] {
         static_cast<void>(heap.classOf(objectInOtherHeap));
     }, "A handle beyond the heap's object table must be rejected");
+    require(!heap.lookupMethod(objectInOtherHeap, Oop{}), "Method lookup must ignore unknown handles");
 }
 
 void storesSmallIntegerWithClass() {
@@ -156,6 +207,29 @@ void storesLengthDelimitedStrings() {
 
     require(heap.stringValue(empty).empty(), "An empty string must have an empty payload");
     require(heap.stringValue(string) == input, "A string must preserve bytes after an embedded NUL");
+}
+
+void internsSymbolsBySpelling() {
+    Heap heap;
+    std::array spelling{'b', 'y', 't', 'e', 'A', 't', ':'};
+    const auto symbol = heap.internSymbol(std::string_view{spelling.data(), spelling.size()});
+    spelling.fill('x');
+    require(heap.classOf(symbol) == Oop{} && heap.internSymbol("byteAt:") == symbol,
+            "Interning before bootstrap must keep the bytes and reuse the same handle");
+
+    const auto stringClass = heap.newClass("String", {});
+    const auto symbolClass = heap.newClass("Symbol", {}, stringClass);
+    require(heap.internSymbol("byteAt:") == symbol && heap.classOf(symbol) == symbolClass,
+            "Registering Symbol must give subsequent lookups the class without changing identity");
+    require(heap.internSymbol("byteAt:") == symbol && heap.stringValue(symbol) == "byteAt:",
+            "Symbol lookup must keep returning the canonical object and its original contents");
+
+    constexpr std::string_view embeddedNul{"a\0b", 3};
+    const auto binary = heap.internSymbol(embeddedNul);
+    require(heap.classOf(binary) == symbolClass && heap.isString(binary) && heap.stringValue(binary) == embeddedNul,
+            "Symbol must keep all bytes and provide String payload access");
+    require(binary != heap.internSymbol("a") && symbol != heap.newString(stringClass, "byteAt:"),
+            "Distinct spellings and ordinary Strings must retain separate identities");
 }
 
 void copiesByteWriteBufferContents() {
@@ -224,6 +298,20 @@ void storesCompiledMethodPayload() {
             "Bytecodes must directly follow literals within the method block");
 }
 
+void defaultsToTheRegisteredCompiledMethodClass() {
+    Heap heap;
+    const auto beforeBootstrap = heap.newCompiledMethod({}, {}, {});
+    require(heap.classOf(beforeBootstrap) == Oop{}, "A low-level heap can create methods without a class registry");
+
+    const auto methodClass = heap.newClass("CompiledMethod", {});
+    const auto method = heap.newCompiledMethod({}, {}, {});
+    require(heap.classOf(method) == methodClass, "A method must use the registered CompiledMethod class by default");
+
+    const auto customClass = heap.newClass("CustomMethod", {}, methodClass);
+    const auto custom = heap.newCompiledMethod(customClass, {}, {});
+    require(heap.classOf(custom) == customClass, "An explicit CompiledMethod class must take precedence");
+}
+
 void allowsEmptyMethodPayload() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
@@ -263,6 +351,9 @@ int main(int argc, char* argv[]) {
     constexpr std::array cases{
         TestCase{"setsBootstrapClass", setsBootstrapClass},
         TestCase{"clearsClassReference", clearsClassReference},
+        TestCase{"readsBooleanPayloads", readsBooleanPayloads},
+        TestCase{"registersClassesAndLooksUpInheritedMethods", registersClassesAndLooksUpInheritedMethods},
+        TestCase{"rejectsInvalidClassDefinitions", rejectsInvalidClassDefinitions},
         TestCase{"initializesInstanceFields", initializesInstanceFields},
         TestCase{"rejectsOversizedInstances", rejectsOversizedInstances},
         TestCase{"checksHeapObjectSizeLimits", checksHeapObjectSizeLimits},
@@ -272,9 +363,11 @@ int main(int argc, char* argv[]) {
         TestCase{"recognizesSmallIntegerFormat", recognizesSmallIntegerFormat},
         TestCase{"copiesStringPayloadAndKeepsClass", copiesStringPayloadAndKeepsClass},
         TestCase{"storesLengthDelimitedStrings", storesLengthDelimitedStrings},
+        TestCase{"internsSymbolsBySpelling", internsSymbolsBySpelling},
         TestCase{"copiesByteWriteBufferContents", copiesByteWriteBufferContents},
         TestCase{"rejectsMismatchedObjectFormats", rejectsMismatchedObjectFormats},
         TestCase{"storesCompiledMethodPayload", storesCompiledMethodPayload},
+        TestCase{"defaultsToTheRegisteredCompiledMethodClass", defaultsToTheRegisteredCompiledMethodClass},
         TestCase{"allowsEmptyMethodPayload", allowsEmptyMethodPayload},
         TestCase{"keepsPayloadViewsValidAsHeapGrows", keepsPayloadViewsValidAsHeapGrows},
     };

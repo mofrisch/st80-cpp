@@ -1,4 +1,4 @@
-runFrom: input
+TerminalOutput>>runFrom: input
     | prompt buffer line |
     prompt := 'st80v0.1> '.
     [ true ] whileTrue: [

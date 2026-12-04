@@ -5,8 +5,12 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(CMAKE_CXX_EXTENSIONS NO)
 
-# Embed the kernel sources so bootstrap can compile them without reading files at runtime.
-function(collect_kernel_methods class result)
+# Embed the hierarchy and methods so bootstrap can load them without reading files at runtime.
+set(kernel_hierarchy_path "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/ClassHierarchy.st")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kernel_hierarchy_path}")
+file(READ "${kernel_hierarchy_path}" kernel_hierarchy)
+
+function(collect_kernel_methods class)
     set(method_sources "")
     foreach(method IN LISTS ARGN)
         set(method_path "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/${class}/${method}.st")
@@ -14,15 +18,27 @@ function(collect_kernel_methods class result)
         file(READ "${method_path}" method_source)
         string(APPEND method_sources "    R\"smalltalk(${method_source})smalltalk\",\n")
     endforeach()
-    set(${result} "${method_sources}" PARENT_SCOPE)
+    set(kernel_methods "${kernel_methods}${method_sources}" PARENT_SCOPE)
 endfunction()
 
-collect_kernel_methods(SmallInteger small_integer_methods
-    yourself add subtract multiply lessThan greaterThan lessThanOrEqual greaterThanOrEqual
-    equal notEqual modulo floorDivide identical printDigitOn printOn printNegativeOn printString)
-collect_kernel_methods(True true_methods printString)
-collect_kernel_methods(False false_methods printString)
-collect_kernel_methods(UndefinedObject undefined_object_methods printString)
+set(kernel_methods "")
+collect_kernel_methods(Object yourself identical equal notEqual class isMemberOf isKindOf isNil notNil instVarAt)
+collect_kernel_methods(Behavior superclass inheritsFrom)
+collect_kernel_methods(ClassDescription name printString)
+collect_kernel_methods(Magnitude greaterThan lessThanOrEqual greaterThanOrEqual)
+collect_kernel_methods(SmallInteger
+    add subtract multiply lessThan greaterThan
+    equal modulo floorDivide quotient printDigitOn printOn printNegativeOn printString)
+collect_kernel_methods(True printString not conjunction disjunction)
+collect_kernel_methods(False printString not conjunction disjunction)
+collect_kernel_methods(UndefinedObject printString isNil notNil)
+collect_kernel_methods(String size at byteAt evaluate asString printString printOn)
+collect_kernel_methods(Symbol asString printString)
+collect_kernel_methods(Character asciiValue printString)
+collect_kernel_methods(WriteStream writeString nextPutQuotedByte)
+collect_kernel_methods(TerminalInput nextByte)
+collect_kernel_methods(TerminalOutput nextPutByte)
+collect_kernel_methods(ByteWriteBuffer new nextPutByte contents)
 configure_file(cmake/KernelMethods.hpp.in generated/KernelMethods.hpp @ONLY)
 
 # Build the VM once so the executable and tests link against the same implementation.
@@ -61,7 +77,6 @@ if(BUILD_TESTING)
         ST80_READ_BYTE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/readByteFrom.st"
         ST80_SKIP_XS_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/skipXsFrom.st"
         ST80_READ_LINE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/readLineFrom.st"
-        ST80_WRITE_STRING_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/writeString.st"
         ST80_INVALID_EXPRESSION_PRINT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/invalidExpressionPrintString.st"
         ST80_PRINT_RESULT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/printResultOf.st"
         ST80_RUN_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/compiler/runFrom.st")

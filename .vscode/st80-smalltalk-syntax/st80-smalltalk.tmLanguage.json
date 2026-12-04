@@ -3,10 +3,20 @@
     "scopeName": "source.smalltalk.st80",
     "patterns": [
         {
-            "match": "\\A[ \\t]*([A-Za-z][A-Za-z0-9]*:)[ \\t]+([A-Za-z][A-Za-z0-9]*)\\b",
+            "match": "\\A[ \\t]*(?:([A-Za-z][A-Za-z0-9]*(?:[ \\t]+class)?)[ \\t]*(>>)[ \\t]*)?([A-Za-z][A-Za-z0-9]*:|[+*/\\\\~<>=&|-]{1,2})[ \\t]+([A-Za-z][A-Za-z0-9]*)\\b",
             "captures": {
-                "1": { "name": "entity.name.function.definition.smalltalk" },
-                "2": { "name": "variable.parameter.smalltalk" }
+                "1": { "name": "entity.name.type.class.smalltalk" },
+                "2": { "name": "punctuation.separator.method.smalltalk" },
+                "3": { "name": "entity.name.function.definition.smalltalk" },
+                "4": { "name": "variable.parameter.smalltalk" }
+            }
+        },
+        {
+            "match": "\\A[ \\t]*([A-Za-z][A-Za-z0-9]*(?:[ \\t]+class)?)[ \\t]*(>>)[ \\t]*([A-Za-z][A-Za-z0-9]*)\\b(?!:)",
+            "captures": {
+                "1": { "name": "entity.name.type.class.smalltalk" },
+                "2": { "name": "punctuation.separator.method.smalltalk" },
+                "3": { "name": "entity.name.function.definition.smalltalk" }
             }
         },
         { "include": "source.smalltalk.gnu" }

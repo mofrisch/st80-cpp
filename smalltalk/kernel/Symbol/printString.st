@@ -1,0 +1,2 @@
+Symbol>>printString
+    ^self asString

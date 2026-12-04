@@ -1,2 +1,0 @@
-<= anInteger
-    <primitive: 5>

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -39,9 +40,8 @@ constexpr std::array returnReceiver{pushReceiver, returnTop};
 constexpr std::array returnFirstField{pushField, returnTop};
 
 // Match the exact error so a fixture cannot pass by failing at an earlier instruction.
-void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string_view message,
-                   std::span<const Oop> literals = {}, std::size_t temporaryCount = 0) {
-    const auto method = heap.newCompiledMethod({}, literals, bytecodes, 0, temporaryCount);
+template <typename HeapType>
+void expectExecutionFailure(HeapType& heap, Oop method, std::string_view message) {
     try {
         static_cast<void>(st80::executeMethod(heap, method));
     } catch (const std::runtime_error& error) {
@@ -51,6 +51,12 @@ void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string
         throw;
     }
     throw std::runtime_error("Expected interpreter failure: " + std::string(message));
+}
+
+void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string_view message,
+                   std::span<const Oop> literals = {}, std::size_t temporaryCount = 0) {
+    const auto method = heap.newCompiledMethod({}, literals, bytecodes, 0, temporaryCount);
+    expectExecutionFailure(heap, method, message);
 }
 
 void returnsSmallIntegerFromBlueBookLiteralBytecode() {
@@ -64,6 +70,43 @@ void returnsSmallIntegerFromBlueBookLiteralBytecode() {
     if (result != literal || heap.classOf(result) != objects.smallIntegerClass ||
         heap.smallIntegerValue(result) != 42) {
         throw std::runtime_error("Expected Blue Book bytecode 20 7C to return literal 0 as SmallInteger 42");
+    }
+}
+
+void pushesAndReturnsBlueBookConstants() {
+    Heap heap;
+    constexpr auto unavailable = "Bootstrap constant is unavailable";
+    if (heap.smallIntegerConstant(0)) {
+        throw std::runtime_error("An unbootstrapped heap must not have compact integer operands");
+    }
+    expectFailure(heap, std::array{std::byte{0x77}, returnTop}, unavailable);
+    expectFailure(heap, std::array{std::byte{0x7B}}, unavailable);
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array booleanAndNilOpcodes{
+        std::pair{std::byte{0x71}, std::byte{0x79}},
+        std::pair{std::byte{0x72}, std::byte{0x7A}},
+        std::pair{std::byte{0x73}, std::byte{0x7B}},
+    };
+    const std::array expected{objects.trueObject, objects.falseObject, objects.nilObject};
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        const auto [push, returnConstant] = booleanAndNilOpcodes[index];
+        const auto pushMethod = heap.newCompiledMethod({}, {}, std::array{push, returnTop});
+        const auto returnMethod = heap.newCompiledMethod({}, {}, std::array{returnConstant});
+        expectResult(heap, pushMethod, expected[index], "Compact push must use the bootstrap constant");
+        expectResult(heap, returnMethod, expected[index], "Compact return must use the bootstrap constant");
+    }
+
+    for (int value = -1; value <= 2; ++value) {
+        const auto operand = heap.smallIntegerConstant(value).value();
+        const auto opcode = static_cast<std::byte>(0x75 + value);
+        const auto method = heap.newCompiledMethod({}, {}, std::array{opcode, returnTop});
+        expectResult(heap, method, operand, "Compact integer push must use the bootstrap handle on a read-only heap");
+        if (heap.smallIntegerValue(operand) != value || heap.classOf(operand) != objects.smallIntegerClass) {
+            throw std::runtime_error("Compact integer push must use the corresponding SmallInteger");
+        }
+    }
+    if (heap.smallIntegerConstant(-2) || heap.smallIntegerConstant(3)) {
+        throw std::runtime_error("Compact integer operands must be limited to -1 through 2");
     }
 }
 
@@ -207,6 +250,34 @@ void jumpsForwardAndPreservesStack() {
     expectResult(heap, method, answer, "A forward long jump must leave the stack unchanged");
 }
 
+void jumpsForwardWithCompactAndTrueJumps() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array shortCode{std::byte{0x90}, std::byte{0x7A}, std::byte{0x79}};
+    const auto shortMethod = heap.newCompiledMethod({}, {}, shortCode);
+    expectResult(heap, shortMethod, objects.trueObject, "Short jump must skip the next byte");
+    expectFailure(heap, std::array{std::byte{0x90}, returnTop}, "ShortJump target out of range");
+
+    constexpr auto nextInstruction = 3;
+    constexpr auto offset = 0x101;
+    std::array<std::byte, nextInstruction + offset + 1> code{};
+    code[0] = literalAt(0);
+    code[1] = std::byte{0xA9};
+    code[2] = std::byte{0x01};
+    code[nextInstruction] = std::byte{0x79};
+    code[nextInstruction + offset] = std::byte{0x7A};
+    const auto jumps = heap.newCompiledMethod({}, std::array{objects.trueObject}, code);
+    const auto fallsThrough = heap.newCompiledMethod({}, std::array{objects.falseObject}, code);
+    expectResult(heap, jumps, objects.falseObject, "Long true jump must use the entire offset");
+    expectResult(heap, fallsThrough, objects.trueObject, "Long true jump must fall through on false");
+    expectFailure(heap, std::array{std::byte{0xA8}}, "JumpIfTrue requires a jump offset");
+
+    constexpr std::array trueJump{literalAt(0), std::byte{0xA8}, std::byte{0}, returnTop};
+    const auto impostor = heap.newBoolean(heap.classOf(objects.trueObject), true);
+    expectFailure(heap, trueJump, "JumpIfTrue requires a Boolean condition", std::array{impostor});
+    expectFailure(heap, trueJump, "ReturnTop requires a value on the stack", std::array{objects.trueObject});
+}
+
 void rejectsInvalidLongJumps() {
     Heap heap;
     constexpr auto targetOutOfRange = "LongJump target out of range";
@@ -222,15 +293,16 @@ void rejectsInvalidEntryBytecode() {
     const std::array literals{heap.newInstance({}, 0), heap.newInstance({}, 0)};
 
     expectFailure(heap, std::array{extendedPush}, "Extended push requires a descriptor");
-    expectFailure(heap, std::array{extendedPush, std::byte{0xC0}}, "Unsupported extended push type");
+    expectFailure(heap, std::array{extendedPush, std::byte{0xC0}}, "Literal index out of range");
     expectFailure(heap, std::array{literalAt(2), returnTop}, "Literal index out of range", literals);
     expectFailure(heap, returnArgument, "Temporary index out of range");
     expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
+    expectFailure(heap, std::array{std::byte{0x78}}, "ReturnReceiver requires a receiver");
     expectFailure(heap, returnFirstField, "PushField requires a receiver");
     expectFailure(heap, std::array{popTop}, "PopTop requires a value on the stack");
     expectFailure(heap, std::array{std::byte{0x88}}, "DuplicateTop requires a value on the stack");
     expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
-    expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
+    expectFailure(heap, std::array{std::byte{0x7e}}, "Unknown opcode");
     expectFailure(heap, std::array{literalAt(0)}, "Method ended without ReturnTop", literals);
 }
 
@@ -254,6 +326,70 @@ void rejectsInvalidTemporaryStores() {
     expectFailure(heap, std::array{std::byte{0x68}}, "StoreAndPopTemporary requires a value on the stack", {}, 1);
     expectFailure(heap, std::array{std::byte{0x82}}, "Extended store and pop requires a descriptor");
     expectFailure(heap, std::array{std::byte{0x82}, std::byte{0x80}}, "Unsupported extended store and pop type");
+    expectFailure(heap, std::array{std::byte{0x81}}, "Extended store requires a descriptor");
+    expectFailure(heap, std::array{std::byte{0x81}, std::byte{0x80}}, "Unsupported extended store type");
+    expectFailure(heap, std::array{std::byte{0x81}, std::byte{0x40}}, "Store requires a value on the stack", {}, 1);
+}
+
+void storesExtendedTemporaryWithoutPopping() {
+    Heap heap;
+    const auto value = heap.newInstance({}, 0);
+    constexpr std::array code{
+        literalAt(0), std::byte{0x81}, std::byte{0x7F}, popTop, extendedPush, std::byte{0x7F}, returnTop,
+    };
+    const auto method = heap.newCompiledMethod({}, std::array{value}, code, 0, 64);
+    expectResult(heap, method, value, "Extended store must leave the top value and write temporary 63");
+}
+
+void readsAndStoresLiteralVariables() {
+    Heap heap;
+    const auto binding = heap.newInstance({}, 2);
+    const auto original = heap.newInstance({}, 0);
+    const auto replacement = heap.newInstance({}, 0);
+    heap.fields(binding)[1] = original;
+    constexpr std::array readCompact{std::byte{0x40}, returnTop};
+    constexpr std::array readExtended{extendedPush, std::byte{0xC0}, returnTop};
+    const std::array literals{binding, replacement};
+    const auto compact = heap.newCompiledMethod({}, literals, readCompact);
+    const auto extended = heap.newCompiledMethod({}, literals, readExtended);
+    expectResult(heap, compact, original, "Compact push must read the Association's value");
+    expectResult(heap, extended, original, "Extended push must read the Association's value");
+
+    constexpr std::array store{
+        std::byte{0x40}, literalAt(1), std::byte{0x82}, std::byte{0xC0}, returnTop,
+    };
+    const auto storeMethod = heap.newCompiledMethod({}, literals, store);
+    if (st80::executeMethod(heap, storeMethod) != original || heap.fields(binding)[1] != replacement) {
+        throw std::runtime_error("Store-and-pop must replace the value and leave the earlier stack entry");
+    }
+    expectResult(heap, compact, replacement, "A later push must observe the stored literal variable");
+    expectFailure(heap, readCompact, "Literal variable requires an association value", std::array{original});
+    constexpr std::array badStore{literalAt(1), std::byte{0x82}, std::byte{0xC0}};
+    expectFailure(heap, badStore, "Literal variable requires an association value", std::array{original, replacement});
+    expectExecutionFailure(std::as_const(heap), storeMethod, "StoreLiteralVariable requires a mutable heap");
+}
+
+void storesReceiverFields() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 64);
+    const auto value = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    constexpr std::array compact{pushReceiver, literalAt(0), std::byte{0x60}, returnTop};
+    constexpr std::array extended{literalAt(0), std::byte{0x81}, std::byte{0x3F}, returnTop};
+    heap.installMethod(klass, selector, heap.newCompiledMethod({}, std::array{value}, compact));
+    if (st80::executeMethod(heap, caller) != receiver || heap.fields(receiver)[0] != value) {
+        throw std::runtime_error("Compact store must pop the value into receiver field 0");
+    }
+    heap.installMethod(klass, selector, heap.newCompiledMethod({}, std::array{value}, extended));
+    if (st80::executeMethod(heap, caller) != value || heap.fields(receiver)[63] != value) {
+        throw std::runtime_error("Extended store must leave the value and write receiver field 63");
+    }
+    expectFailure(heap, std::array{std::byte{0x60}}, "StoreField requires a receiver");
+    expectExecutionFailure(std::as_const(heap), caller, "StoreField requires a mutable heap");
+    heap.installMethod(klass, selector, heap.newCompiledMethod({}, {}, std::array{std::byte{0x60}}));
+    expectExecutionFailure(heap, caller, "Store requires a value on the stack");
 }
 
 void dispatchesOnCurrentReceiverClass() {
@@ -298,9 +434,11 @@ void rejectsMalformedExtendedSends() {
     expectFailure(heap, std::array{extendedSend}, "Send requires a descriptor");
     expectFailure(heap, std::array{doubleExtendedSend}, "Send requires an argument count");
     expectFailure(heap, std::array{doubleExtendedSend, std::byte{0}}, "Send requires a selector index");
-    expectFailure(heap, std::array{extendedSend, std::byte{0x40}}, "Unsupported send argument count");
+    const std::array literals{heap.newInstance({}, 0)};
+    expectFailure(heap, std::array{extendedSend, std::byte{0x40}},
+                  "Send requires a receiver and all arguments on the stack", literals);
     expectFailure(heap, std::array{doubleExtendedSend, std::byte{2}, std::byte{0}},
-                  "Unsupported send argument count");
+                  "Send requires a receiver and all arguments on the stack", literals);
 }
 
 void sendsWithExtendedSelectorIndices() {
@@ -337,6 +475,122 @@ void sendsWithExtendedSelectorIndices() {
     expectResult(heap, packedOneCaller, argument, "Packed send must read one argument and selector slot 30");
     expectResult(heap, doubleUnaryCaller, receiver, "Double extended unary send must read selector slot 254");
     expectResult(heap, doubleOneCaller, argument, "Double extended send must read one argument and slot 255");
+}
+
+void sendsTwoOrMoreArguments() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto first = heap.newInstance({}, 0);
+    const auto second = heap.newInstance({}, 0);
+    const auto third = heap.newInstance({}, 0);
+    const auto twoSelector = heap.newInstance({}, 0);
+    const auto threeSelector = heap.newInstance({}, 0);
+    const auto two = heap.newCompiledMethod({}, {}, std::array{std::byte{0x11}, returnTop});
+    const auto three = heap.newCompiledMethod({}, {}, std::array{std::byte{0x12}, returnTop});
+    heap.installMethod(klass, twoSelector, two);
+    heap.installMethod(klass, threeSelector, three);
+
+    constexpr std::array compact{literalAt(0), literalAt(1), literalAt(2), std::byte{0xF3}, returnTop};
+    constexpr std::array extended{
+        literalAt(0), literalAt(1), literalAt(2), literalAt(3), std::byte{0x83}, std::byte{0x64}, returnTop,
+    };
+    const auto compactCaller = heap.newCompiledMethod({}, std::array{receiver, first, second, twoSelector}, compact);
+    const auto extendedCaller = heap.newCompiledMethod(
+        {}, std::array{receiver, first, second, third, threeSelector}, extended);
+    expectResult(heap, compactCaller, second, "Compact send must preserve its second argument");
+    expectResult(heap, extendedCaller, third, "Extended send must preserve its third argument");
+}
+
+void dispatchesAllBlueBookSpecialSelectors() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto argument = heap.newInstance({}, 0);
+    constexpr std::array<std::pair<std::string_view, unsigned>, 32> expected{{
+        {"+", 1}, {"-", 1}, {"<", 1}, {">", 1},
+        {"<=", 1}, {">=", 1}, {"=", 1}, {"~=", 1},
+        {"*", 1}, {"/", 1}, {"\\\\", 1}, {"@", 1},
+        {"bitShift:", 1}, {"//", 1}, {"bitAnd:", 1}, {"bitOr:", 1},
+        {"at:", 1}, {"at:put:", 2}, {"size", 0}, {"next", 0},
+        {"nextPut:", 1}, {"atEnd", 0}, {"==", 1}, {"class", 0},
+        {"blockCopy:", 1}, {"value", 0}, {"value:", 1}, {"do:", 1},
+        {"new", 0}, {"new:", 1}, {"x", 0}, {"y", 0},
+    }};
+    const std::array literals{receiver, argument};
+    constexpr std::array missing{literalAt(0), std::byte{0xCF}, returnTop};
+    expectFailure(heap, missing, "Message not understood", literals);
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        const auto [spelling, argumentCount] = expected[index];
+        const auto marker = heap.newInstance({}, 0);
+        const auto selector = heap.internSymbol(spelling);
+        heap.installMethod(klass, selector, heap.newCompiledMethod({}, std::array{marker}, returnLiteral));
+        const auto result = spelling == "class" ? klass : marker;
+        std::vector<std::byte> code{literalAt(0)};
+        code.insert(code.end(), argumentCount, literalAt(1));
+        code.insert(code.end(), {static_cast<std::byte>(0xB0 + index), returnTop});
+        const auto method = heap.newCompiledMethod({}, literals, code);
+        expectResult(heap, method, result, "The special-selector opcode must use the Blue Book selector and arity");
+    }
+}
+
+void specialSelectorsUseAvailableFastPrimitives() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto forty = heap.newSmallInteger(objects.smallIntegerClass, 40);
+    const auto two = heap.newSmallInteger(objects.smallIntegerClass, 2);
+    const auto fortyTwo = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto decoy = heap.newCompiledMethod({}, std::array{objects.nilObject}, returnLiteral);
+    heap.installMethod(objects.smallIntegerClass, objects.additionSelector, decoy);
+    heap.installMethod(objects.smallIntegerClass, objects.identitySelector, decoy);
+    constexpr std::array code{
+        literalAt(0), literalAt(1), std::byte{0xB0},
+        literalAt(2), std::byte{0xC6}, returnTop,
+    };
+    const auto method = heap.newCompiledMethod({}, std::array{forty, two, fortyTwo}, code);
+    if (st80::executeMethod(heap, method) != objects.trueObject) {
+        throw std::runtime_error("Special SmallInteger addition and identity must try their primitives before lookup");
+    }
+}
+
+void startsSuperSendsAtTheLexicalSuperclass() {
+    Heap heap;
+    const auto root = heap.newClass("Root", {});
+    const auto home = heap.newClass("Home", {}, root);
+    const auto descendant = heap.newClass("Descendant", {}, home);
+    const auto receiver = heap.newInstance(descendant, 0);
+    const auto decoy = heap.newInstance({}, 0);
+    const auto invoke = heap.newInstance({}, 0);
+    const auto target = heap.newInstance({}, 0);
+    const auto binding = heap.newInstance({}, 2);
+    heap.fields(binding)[1] = home;
+    heap.installMethod(root, target, heap.newCompiledMethod({}, {}, std::array{std::byte{0x78}}));
+    heap.installMethod(home, target, heap.newCompiledMethod({}, std::array{decoy}, returnLiteral));
+
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, invoke}, sendUnaryAndReturn);
+    constexpr std::array packed{
+        pushReceiver, std::byte{0x85}, std::byte{0}, returnTop,
+    };
+    constexpr std::array extended{
+        pushReceiver, std::byte{0x86}, std::byte{0}, std::byte{40}, returnTop,
+    };
+    std::array<Oop, 42> literals{};
+    literals[40] = target;
+    literals[41] = binding;
+    heap.installMethod(home, invoke, heap.newCompiledMethod({}, std::array{target, binding}, packed));
+    expectResult(heap, caller, receiver, "An inherited method's super send must skip the home class");
+    heap.installMethod(home, invoke, heap.newCompiledMethod({}, literals, extended));
+    expectResult(heap, caller, receiver, "Double extended super send must read the selector and keep self");
+}
+
+void rejectsMalformedSuperSends() {
+    Heap heap;
+    const auto receiver = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto emptyBinding = heap.newInstance({}, 2);
+    constexpr std::array code{literalAt(0), std::byte{0x85}, std::byte{1}, returnTop};
+    expectFailure(heap, code, "Super send requires a method class association", std::array{receiver, selector});
+    expectFailure(heap, code, "Super send requires a method class", std::array{receiver, selector, emptyBinding});
 }
 
 void yourselfReturnsEachReceiver() {
@@ -574,6 +828,7 @@ int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"returnsSmallIntegerFromBlueBookLiteralBytecode", returnsSmallIntegerFromBlueBookLiteralBytecode},
+        TestCase{"pushesAndReturnsBlueBookConstants", pushesAndReturnsBlueBookConstants},
         TestCase{"returnsTopLiteral", returnsTopLiteral},
         TestCase{"discardsOnlyTopValue", discardsOnlyTopValue},
         TestCase{"duplicatesTopLiteralByIdentity", duplicatesTopLiteralByIdentity},
@@ -583,14 +838,23 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidConditionalJumps", rejectsInvalidConditionalJumps},
         TestCase{"jumpsBackwardsAndReturnsSmallInteger", jumpsBackwardsAndReturnsSmallInteger},
         TestCase{"jumpsForwardAndPreservesStack", jumpsForwardAndPreservesStack},
+        TestCase{"jumpsForwardWithCompactAndTrueJumps", jumpsForwardWithCompactAndTrueJumps},
         TestCase{"rejectsInvalidLongJumps", rejectsInvalidLongJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
         TestCase{"initializesTemporariesToNilAndPopsStoredValue", initializesTemporariesToNilAndPopsStoredValue},
         TestCase{"rejectsInvalidTemporaryStores", rejectsInvalidTemporaryStores},
+        TestCase{"storesExtendedTemporaryWithoutPopping", storesExtendedTemporaryWithoutPopping},
+        TestCase{"readsAndStoresLiteralVariables", readsAndStoresLiteralVariables},
+        TestCase{"storesReceiverFields", storesReceiverFields},
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
         TestCase{"rejectsMalformedExtendedSends", rejectsMalformedExtendedSends},
         TestCase{"sendsWithExtendedSelectorIndices", sendsWithExtendedSelectorIndices},
+        TestCase{"sendsTwoOrMoreArguments", sendsTwoOrMoreArguments},
+        TestCase{"dispatchesAllBlueBookSpecialSelectors", dispatchesAllBlueBookSpecialSelectors},
+        TestCase{"specialSelectorsUseAvailableFastPrimitives", specialSelectorsUseAvailableFastPrimitives},
+        TestCase{"startsSuperSendsAtTheLexicalSuperclass", startsSuperSendsAtTheLexicalSuperclass},
+        TestCase{"rejectsMalformedSuperSends", rejectsMalformedSuperSends},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
         TestCase{"passesTerminalInputToNestedSend", passesTerminalInputToNestedSend},
         TestCase{"passesTerminalStreamsToNestedSends", passesTerminalStreamsToNestedSends},

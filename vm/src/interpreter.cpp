@@ -2,14 +2,59 @@
 #include "primitives.hpp"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace st80 {
 namespace {
 
-enum class PushSource { field, temporary, literal };
+enum class VariableSource { field, temporary, literal, literalVariable };
+
+struct SpecialSelector {
+    std::string_view spelling;
+    std::size_t argumentCount;
+    Primitive primitive = Primitive::none;
+};
+
+// Blue Book selectors 176 through 207. Missing fast routines use normal lookup.
+constexpr std::array<SpecialSelector, 32> specialSelectors{{
+    {"+", 1, Primitive::smallIntegerAdd},
+    {"-", 1, Primitive::smallIntegerSubtract},
+    {"<", 1, Primitive::smallIntegerLessThan},
+    {">", 1, Primitive::smallIntegerGreaterThan},
+    {"<=", 1},
+    {">=", 1},
+    {"=", 1, Primitive::smallIntegerEqual},
+    {"~=", 1},
+    {"*", 1, Primitive::smallIntegerMultiply},
+    {"/", 1},
+    {"\\\\", 1, Primitive::smallIntegerModulo},
+    {"@", 1},
+    {"bitShift:", 1},
+    {"//", 1, Primitive::smallIntegerFloorDivide},
+    {"bitAnd:", 1},
+    {"bitOr:", 1},
+    {"at:", 1},
+    {"at:put:", 2},
+    {"size", 0},
+    {"next", 0},
+    {"nextPut:", 1},
+    {"atEnd", 0},
+    {"==", 1, Primitive::objectIdentity},
+    {"class", 0, Primitive::objectClass},
+    {"blockCopy:", 1},
+    {"value", 0},
+    {"value:", 1},
+    {"do:", 1},
+    {"new", 0},
+    {"new:", 1},
+    {"x", 0},
+    {"y", 0},
+}};
 
 bool inOpcodeRange(std::size_t opcode, Opcode start, std::size_t size) {
     const auto first = std::to_underlying(start);
@@ -44,71 +89,136 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         return values[index];
     };
 
-    const auto pushIndexed = [&](PushSource source, std::size_t index) {
-        switch (source) {
-        case PushSource::field:
+    const auto constant = [&](std::size_t index) {
+        Oop value;
+        if (index <= 2) {
+            value = heap.booleanObject(index == 1).value_or(Oop{});
+        } else if (index == 3) {
+            value = heap.nilObject();
+        } else {
+            value = heap.smallIntegerConstant(static_cast<std::int64_t>(index) - 5).value_or(Oop{});
+        }
+        if (value == Oop{}) {
+            throw std::runtime_error("Bootstrap constant is unavailable");
+        }
+        return value;
+    };
+
+    const auto literal = [&](std::size_t index) {
+        return atIndex(literals, index, "Literal index out of range");
+    };
+
+    const auto pushIndexed = [&](VariableSource source, std::size_t index) {
+        if (source == VariableSource::field) {
             if (receiver == Oop{}) {
                 throw std::runtime_error("PushField requires a receiver");
             }
             stack.push_back(atIndex(heap.fields(receiver), index, "Field index out of range"));
-            break;
-        case PushSource::temporary:
+        } else if (source == VariableSource::temporary) {
             stack.push_back(atIndex(temporaries, index, "Temporary index out of range"));
-            break;
-        case PushSource::literal:
-            stack.push_back(atIndex(literals, index, "Literal index out of range"));
-            break;
-        default:
-            throw std::runtime_error("Unsupported extended push type");
+        } else if (source == VariableSource::literal) {
+            stack.push_back(literal(index));
+        } else {
+            stack.push_back(atIndex(heap.fields(literal(index)), 1, "Literal variable requires an association value"));
         }
     };
 
-    const auto storeAndPopTemporary = [&](std::size_t index) {
-        if (index >= temporaries.size()) {
-            throw std::runtime_error("Temporary index out of range");
+    const auto storeIndexed = [&](VariableSource source, std::size_t index, bool pop) {
+        std::span<Oop> slots = temporaries;
+        const char* invalidIndex = "Temporary index out of range";
+        if (source == VariableSource::field) {
+            if (receiver == Oop{}) {
+                throw std::runtime_error("StoreField requires a receiver");
+            }
+            if (allocationHeap == nullptr) {
+                throw std::runtime_error("StoreField requires a mutable heap");
+            }
+            slots = allocationHeap->fields(receiver);
+            invalidIndex = "Field index out of range";
+        } else if (source == VariableSource::literalVariable) {
+            if (allocationHeap == nullptr) {
+                throw std::runtime_error("StoreLiteralVariable requires a mutable heap");
+            }
+            slots = allocationHeap->fields(literal(index));
+            index = 1;
+            invalidIndex = "Literal variable requires an association value";
+        } else if (source == VariableSource::literal) {
+            throw std::runtime_error(pop ? "Unsupported extended store and pop type" : "Unsupported extended store type");
+        }
+        if (index >= slots.size()) {
+            throw std::runtime_error(invalidIndex);
         }
         if (stack.empty()) {
-            throw std::runtime_error("StoreAndPopTemporary requires a value on the stack");
+            throw std::runtime_error(source == VariableSource::temporary && pop
+                ? "StoreAndPopTemporary requires a value on the stack"
+                : "Store requires a value on the stack");
         }
-        temporaries[index] = stack.back();
-        stack.pop_back();
+        slots[index] = stack.back();
+        if (pop) {
+            stack.pop_back();
+        }
     };
 
-    const auto jumpIfFalse = [&](std::size_t offset) {
+    const auto jumpForward = [&](std::size_t offset, const char* invalidTarget) {
+        if (offset >= code.size() - pc) {
+            throw std::runtime_error(invalidTarget);
+        }
+        pc += offset;
+    };
+
+    const auto conditionalJump = [&](bool jumpOnTrue, std::size_t offset) {
+        const auto opcodeName = jumpOnTrue ? "JumpIfTrue" : "JumpIfFalse";
         if (stack.empty()) {
-            throw std::runtime_error("JumpIfFalse requires a condition on the stack");
+            throw std::runtime_error(std::string{opcodeName} + " requires a condition on the stack");
         }
         if (offset >= code.size() - pc) {
-            throw std::runtime_error("JumpIfFalse target out of range");
+            throw std::runtime_error(std::string{opcodeName} + " target out of range");
         }
-        const auto condition = heap.asBoolean(stack.back());
-        if (!condition.has_value()) {
-            throw std::runtime_error("JumpIfFalse requires a Boolean condition");
+        const auto condition = stack.back();
+        if (heap.booleanObject(jumpOnTrue) == condition) {
+            pc += offset;
+        } else if (heap.booleanObject(!jumpOnTrue) != condition) {
+            throw std::runtime_error(std::string{opcodeName} + " requires a Boolean condition");
         }
         stack.pop_back();
-        if (!*condition) {
-            pc += offset;
-        }
     };
 
-    const auto send = [&](std::size_t argumentCount, std::size_t selectorIndex) {
-        if (argumentCount > 1) {
-            throw std::runtime_error("Unsupported send argument count");
-        }
-        const auto selector = atIndex(literals, selectorIndex, "Literal index out of range");
+    const auto send = [&](std::size_t argumentCount, Oop selector, bool toSuperclass = false,
+                          Primitive fastPrimitive = Primitive::none) {
         if (stack.size() <= argumentCount) {
-            throw std::runtime_error(argumentCount == 0 ? "SendUnary requires a receiver on the stack"
-                : "SendOne requires a receiver and an argument on the stack");
+            if (argumentCount == 0) {
+                throw std::runtime_error("SendUnary requires a receiver on the stack");
+            }
+            throw std::runtime_error(argumentCount == 1 ? "SendOne requires a receiver and an argument on the stack"
+                : "Send requires a receiver and all arguments on the stack");
         }
 
         // At a send, the receiver is already on the stack immediately below its arguments.
         const auto receiverIndex = stack.size() - argumentCount - 1;
         const auto sendReceiver = stack[receiverIndex];
-        const auto target = heap.lookupMethod(heap.classOf(sendReceiver), selector);
+        const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
+        if (fastPrimitive != Primitive::none) {
+            const auto result = tryPrimitive(heap, allocationHeap, fastPrimitive, sendReceiver, sendArguments, input, output);
+            if (result) {
+                stack[receiverIndex] = *result;
+                stack.resize(receiverIndex + 1);
+                return;
+            }
+        }
+        auto lookupClass = heap.classOf(sendReceiver);
+        if (toSuperclass) {
+            // The final literal variable binds the lexical class of the method that is sending.
+            const auto association = heap.fields(literals.back());
+            const auto methodClass = atIndex(association, 1, "Super send requires a method class association");
+            if (!heap.isClass(methodClass)) {
+                throw std::runtime_error("Super send requires a method class");
+            }
+            lookupClass = heap.superclassOf(methodClass);
+        }
+        const auto target = heap.lookupMethod(lookupClass, selector);
         if (!target) {
             throw std::runtime_error("Message not understood");
         }
-        const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
         const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
         const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
                                          sendArguments, input, output, *target);
@@ -123,23 +233,42 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
     while (pc < code.size()) {
         const auto opcode = std::to_integer<std::size_t>(code[pc++]);
         if (inOpcodeRange(opcode, Opcode::pushField, 16)) {
-            pushIndexed(PushSource::field, opcode & 0x0F);
+            pushIndexed(VariableSource::field, opcode & 0x0F);
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::pushTemporary, 16)) {
-            pushIndexed(PushSource::temporary, opcode & 0x0F);
+            pushIndexed(VariableSource::temporary, opcode & 0x0F);
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::pushLiteral, 32)) {
-            pushIndexed(PushSource::literal, opcode & 0x1F);
+            pushIndexed(VariableSource::literal, opcode & 0x1F);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::pushLiteralVariable, 32)) {
+            pushIndexed(VariableSource::literalVariable, opcode & 0x1F);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::storeAndPopField, 8)) {
+            storeIndexed(VariableSource::field, opcode & 0x07, true);
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::storeAndPopTemporary, 8)) {
-            storeAndPopTemporary(opcode & 0x07);
+            storeIndexed(VariableSource::temporary, opcode & 0x07, true);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::pushTrue, 7)) {
+            stack.push_back(constant(opcode & 0x07));
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::returnTrue, 3)) {
+            return constant(opcode & 0x03);
+        }
+        if (inOpcodeRange(opcode, Opcode::shortJump, 8)) {
+            jumpForward((opcode & 0x07) + 1, "ShortJump target out of range");
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::jumpIfFalse, 8)) {
-            jumpIfFalse((opcode & 0x07) + 1);
+            conditionalJump(false, (opcode & 0x07) + 1);
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::longJump, 8)) {
@@ -154,21 +283,23 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
                 }
                 pc -= distance;
             } else {
-                const auto distance = encodedOffset - offsetBias;
-                if (distance >= code.size() - pc) {
-                    throw std::runtime_error("LongJump target out of range");
-                }
-                pc += distance;
+                jumpForward(encodedOffset - offsetBias, "LongJump target out of range");
             }
             continue;
         }
-        if (inOpcodeRange(opcode, Opcode::longJumpIfFalse, 4)) {
-            const auto low = readByte("JumpIfFalse requires a jump offset");
-            jumpIfFalse(((opcode & 0x03) << 8) | low);
+        if (inOpcodeRange(opcode, Opcode::longJumpIfTrue, 8)) {
+            const auto jumpOnTrue = opcode < std::to_underlying(Opcode::longJumpIfFalse);
+            const auto low = readByte(jumpOnTrue ? "JumpIfTrue requires a jump offset" : "JumpIfFalse requires a jump offset");
+            conditionalJump(jumpOnTrue, ((opcode & 0x03) << 8) | low);
             continue;
         }
-        if (inOpcodeRange(opcode, Opcode::sendUnary, 32)) {
-            send((opcode - std::to_underlying(Opcode::sendUnary)) >> 4, opcode & 0x0F);
+        if (inOpcodeRange(opcode, Opcode::sendArithmetic, specialSelectors.size())) {
+            const auto& special = specialSelectors[opcode - std::to_underlying(Opcode::sendArithmetic)];
+            send(special.argumentCount, heap.findSymbol(special.spelling).value_or(Oop{}), false, special.primitive);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::sendUnary, 48)) {
+            send((opcode - std::to_underlying(Opcode::sendUnary)) >> 4, literal(opcode & 0x0F));
             continue;
         }
 
@@ -179,28 +310,35 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             }
             stack.push_back(receiver);
             break;
+        case Opcode::returnReceiver:
+            if (receiver == Oop{}) {
+                throw std::runtime_error("ReturnReceiver requires a receiver");
+            }
+            return receiver;
         case Opcode::extendedPush: {
             const auto descriptor = readByte("Extended push requires a descriptor");
-            pushIndexed(static_cast<PushSource>(descriptor >> 6), descriptor & 0x3F);
+            pushIndexed(static_cast<VariableSource>(descriptor >> 6), descriptor & 0x3F);
             break;
         }
+        case Opcode::extendedStore:
         case Opcode::extendedStoreAndPop: {
-            const auto descriptor = readByte("Extended store and pop requires a descriptor");
-            if ((descriptor >> 6) != std::to_underlying(PushSource::temporary)) {
-                throw std::runtime_error("Unsupported extended store and pop type");
-            }
-            storeAndPopTemporary(descriptor & 0x3F);
+            const auto pop = opcode == std::to_underlying(Opcode::extendedStoreAndPop);
+            const auto descriptor = readByte(pop
+                ? "Extended store and pop requires a descriptor" : "Extended store requires a descriptor");
+            storeIndexed(static_cast<VariableSource>(descriptor >> 6), descriptor & 0x3F, pop);
             break;
         }
-        case Opcode::extendedSend: {
+        case Opcode::extendedSend:
+        case Opcode::extendedSuperSend: {
             const auto descriptor = readByte("Send requires a descriptor");
-            send(descriptor >> 5, descriptor & 0x1F);
+            send(descriptor >> 5, literal(descriptor & 0x1F), opcode == std::to_underlying(Opcode::extendedSuperSend));
             break;
         }
-        case Opcode::doubleExtendedSend: {
+        case Opcode::doubleExtendedSend:
+        case Opcode::doubleExtendedSuperSend: {
             const auto argumentCount = readByte("Send requires an argument count");
             const auto selectorIndex = readByte("Send requires a selector index");
-            send(argumentCount, selectorIndex);
+            send(argumentCount, literal(selectorIndex), opcode == std::to_underlying(Opcode::doubleExtendedSuperSend));
             break;
         }
         case Opcode::popTop:

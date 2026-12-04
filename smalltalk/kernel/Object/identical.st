@@ -1,2 +1,2 @@
-== anObject
+Object>>== anObject
     <primitive: 110>

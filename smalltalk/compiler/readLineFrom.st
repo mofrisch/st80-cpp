@@ -1,4 +1,4 @@
-readLineFrom: input
+ByteWriteBuffer>>readLineFrom: input
     | byte |
     byte := input nextByte.
     (byte == nil) ifTrue: [ ^byte ].

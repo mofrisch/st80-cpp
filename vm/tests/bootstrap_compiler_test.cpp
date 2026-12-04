@@ -212,6 +212,9 @@ void rejectsInvalidBootstrapExpressions() {
         std::pair{"2 + ()", "Expected a decimal SmallInteger literal"},
         std::pair{"2 + 3)", "Unexpected text after expression"},
         std::pair{"false ifFalse: [ 42 ]", "Unexpected text after expression"},
+        std::pair{"#", "Expected a Symbol after #"},
+        std::pair{"$", "Expected a character after $"},
+        std::pair{"'unfinished", "Unterminated String literal"},
         std::pair{"true ifTrue: 42 ]", "Expected a bracketed block after ifTrue:"},
         std::pair{"false ifTrue: [ 42", "Expected a bracketed block after ifTrue:"},
         std::pair{"true ifTrue: []", "Expected a decimal SmallInteger literal"},
@@ -229,6 +232,19 @@ void rejectsInvalidBootstrapExpressions() {
         }
         throw std::runtime_error("Expected compilation to fail for " + std::string{source});
     }
+}
+
+void characterLiteralsRequireTheCharacterTable() {
+    Heap heap;
+    try {
+        static_cast<void>(st80::compileBootstrapExpression(heap, {}, "$A"));
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Character literals require a bootstrapped character table") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected a missing character table to be reported");
 }
 
 void enforcesBootstrapExpressionLimits() {
@@ -450,8 +466,7 @@ void loadsWriteStringFromSmalltalkSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     const auto klass = heap.classOf(objects.standardOutput);
-    const auto selector = st80::loadBootstrapMethod(
-        heap, objects, klass, readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH));
+    const auto selector = objects.writeStringSelector;
     const auto method = heap.lookupMethod(klass, selector);
     constexpr std::array bytecodes{
         std::byte{0x21}, std::byte{0x69}, // Initialize index to zero.
@@ -563,8 +578,6 @@ void loadReplMethods(Heap& heap, const st80::BootstrapObjects& objects) {
     static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.invalidExpression),
         readSmalltalkSource(ST80_INVALID_EXPRESSION_PRINT_SOURCE_PATH)));
-    static_cast<void>(st80::loadBootstrapMethod(
-        heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH)));
 }
 
 void runsOneReplTurn() {
@@ -618,6 +631,25 @@ void runsSmalltalkReplUntilEof() {
     constexpr std::array cases{
         std::pair{"1 + 2\n2 + 3", "st80v0.1> 3\nst80v0.1> 5\nst80v0.1> "},
         std::pair{"42+1\n", "st80v0.1> 43\nst80v0.1> "},
+        std::pair{"42 isKindOf: Magnitude\n42 isMemberOf: Integer\nInteger inheritsFrom: Object\n"
+                  "Object inheritsFrom: Object\nnil isNil\n42 notNil\n",
+                  "st80v0.1> true\nst80v0.1> false\nst80v0.1> true\n"
+                  "st80v0.1> false\nst80v0.1> true\nst80v0.1> true\nst80v0.1> "},
+        std::pair{"2 <= 3\n2 >= 3\n2 ~= 3\n2 == 2\n2 = nil\n-7 quo: 3\n"
+                  "false | true & false\ntrue & true\ntrue | false\nfalse & true\n",
+                  "st80v0.1> true\nst80v0.1> false\nst80v0.1> true\nst80v0.1> true\n"
+                  "st80v0.1> false\nst80v0.1> -2\nst80v0.1> false\nst80v0.1> true\n"
+                  "st80v0.1> true\nst80v0.1> false\nst80v0.1> "},
+        std::pair{"('ABC' at: 2) == $B\n$B asciiValue\n$ \n'can''t'\n#yourself == #'yourself'\n"
+                  "#'can''t'\nClass name class\nClass class name class\n",
+                  "st80v0.1> true\nst80v0.1> 66\nst80v0.1> $ \nst80v0.1> 'can''t'\n"
+                  "st80v0.1> true\nst80v0.1> can't\nst80v0.1> Symbol\nst80v0.1> String\nst80v0.1> "},
+        std::pair{"Class class\nClass superclass\nObject superclass\nObject class superclass\n7 class\n"
+                  "SmallInteger superclass\nSmallInteger class superclass\nSmallInteger class class\n"
+                  "true class superclass\nfalse not\n",
+                  "st80v0.1> Class class\nst80v0.1> ClassDescription\nst80v0.1> nil\nst80v0.1> Class\n"
+                  "st80v0.1> SmallInteger\nst80v0.1> Integer\nst80v0.1> Integer class\nst80v0.1> Metaclass\n"
+                  "st80v0.1> Boolean\nst80v0.1> true\nst80v0.1> "},
         std::pair{"2 + 3 * 4\n2 + (3 * 4)\n3 < 5\n5 < 3\nnil\n3 > 5 ifTrue: [ 42 ]\n",
                   "st80v0.1> 20\nst80v0.1> 14\nst80v0.1> true\nst80v0.1> false\nst80v0.1> nil\n"
                   "st80v0.1> nil\nst80v0.1> "},
@@ -777,6 +809,7 @@ void rejectsMalformedIfTrueNilGuard() {
         std::pair{"(byte + 10) ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte = nil) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
         std::pair{"(byte == true) ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte ==) ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil) ifFalse: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil) ifTrue: ^byte", invalidGuard},
@@ -957,6 +990,181 @@ void rejectsInvalidPrimitiveDeclarations() {
     }
 }
 
+void loadsBinaryMethodsOnTheirDeclaredClass() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto selector = st80::loadQualifiedBootstrapMethod(
+        heap, objects, "SmallInteger>>= anInteger <primitive: 7>");
+    const auto integerMethod = heap.lookupMethod(objects.smallIntegerClass, selector);
+    const auto objectMethod = heap.lookupMethod(objects.objectClass, selector);
+    if (selector != objects.equalitySelector || !integerMethod || !objectMethod ||
+        heap.primitiveNumber(*integerMethod) != 7 || *integerMethod == *objectMethod) {
+        throw std::runtime_error("The class-qualified header must install the SmallInteger override");
+    }
+
+    try {
+        static_cast<void>(st80::loadBootstrapMethod(heap, objects, objects.objectClass, "SmallInteger>>= other ^self"));
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Method header names a different class") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected a conflicting explicit class to be rejected");
+}
+
+void rejectsMissingOrUnknownMethodClass() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{"method ^self", "Expected ClassName>> in method header"},
+        std::pair{"Object class method ^self", "Expected ClassName>> in method header"},
+        std::pair{"MissingClass>>method ^self", "Unknown class in method header: MissingClass"},
+        std::pair{"MissingClass class>>method ^self", "Unknown class in method header: MissingClass class"},
+    };
+    for (const auto& [source, expected] : cases) {
+        try {
+            static_cast<void>(st80::loadQualifiedBootstrapMethod(heap, objects, source));
+        } catch (const st80::BootstrapSourceError& error) {
+            if (std::string_view{error.what()} == expected) {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected the method class declaration to be rejected");
+    }
+}
+
+void compilesLexicalSuperSends() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{integer, objects.yourselfSelector}, sendUnaryAndReturn);
+    const auto superclass = heap.findClass("Integer").value();
+    for (const auto fillerCount : {0, 33}) {
+        std::string source = "Integer>>yourself | unused | ";
+        for (auto index = 0; index < fillerCount; ++index) {
+            source += "unused := 42. ";
+        }
+        source += "^super yourself";
+        const auto selector = st80::loadQualifiedBootstrapMethod(heap, objects, source);
+        const auto method = heap.lookupMethod(superclass, selector).value();
+        const auto opcode = fillerCount == 0 ? st80::Opcode::extendedSuperSend : st80::Opcode::doubleExtendedSuperSend;
+        if (std::ranges::find(heap.bytecodes(method), static_cast<std::byte>(opcode)) == heap.bytecodes(method).end() ||
+            heap.fields(heap.literals(method).back())[1] != superclass) {
+            throw std::runtime_error("Expected a super send and its lexical method class association");
+        }
+        expectResult(heap, caller, integer, "super must search above Integer while retaining the SmallInteger receiver");
+    }
+}
+
+void rejectsInvalidSuperAndKeywordSends() {
+    constexpr auto missingSuperclass = "A super send requires a method class with a superclass";
+    expectInputMethodRejection("test ^super yourself", missingSuperclass);
+    expectInputMethodRejection("Object>>test ^super yourself", missingSuperclass);
+    expectInputMethodRejection("Integer>>test ^super unknown", "Expected a supported message after super");
+    expectInputMethodRejection("Object>>test ^self isKindOf", "Expected a unary or one-argument bootstrap method with a return");
+}
+
+void comparesTwoTemporariesInAnIdentityGuard() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto [receiver, selector] = st80::loadBootstrapMethod(heap, objects,
+        "identical | left right | left := self. right := self. (left == right) ifTrue: [ ^true ]. ^false");
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    // Install Object's identity primitive on the synthetic test receiver's class.
+    const auto identity = heap.lookupMethod(objects.objectClass, objects.identitySelector).value();
+    heap.installMethod(heap.classOf(receiver), objects.identitySelector, identity);
+    expectResult(heap, caller, objects.trueObject, "A temporary may be the right operand of an identity guard");
+}
+
+void loadsClassHierarchyFromSource() {
+    Heap heap;
+    constexpr std::string_view required[]{"Counter", "CounterBase"};
+    st80::loadBootstrapClasses(heap, R"(
+        nil subclass: #Root.
+        Root subclass: #Class.
+        Root subclass: #Metaclass.
+        Root subclass: #CounterBase.
+        CounterBase subclass: #'Counter'.
+    )", required);
+
+    const auto root = heap.findClass("Root").value();
+    const auto classClass = heap.findClass("Class").value();
+    const auto metaclassClass = heap.findClass("Metaclass").value();
+    const auto base = heap.findClass("CounterBase").value();
+    const auto counter = heap.findClass("Counter").value();
+    const auto meta = heap.findClass("Counter class").value();
+    if (heap.superclassOf(root) != st80::Oop{} || heap.superclassOf(classClass) != root ||
+        heap.superclassOf(base) != root || heap.superclassOf(counter) != base ||
+        heap.superclassOf(meta) != heap.classOf(base) || heap.classOf(counter) != meta ||
+        heap.classOf(meta) != metaclassClass || heap.superclassOf(heap.classOf(root)) != classClass) {
+        throw std::runtime_error("Expected the hierarchy and class references declared in source");
+    }
+
+    constexpr std::string_view extensionRequires[]{"Counter", "ExtendedCounter"};
+    st80::loadBootstrapClasses(heap, "Counter subclass: #ExtendedCounter.", extensionRequires);
+    const auto extended = heap.findClass("ExtendedCounter").value();
+    if (heap.superclassOf(extended) != counter || heap.superclassOf(heap.classOf(extended)) != meta) {
+        throw std::runtime_error("Expected a new subclass of the existing Counter class");
+    }
+
+    try {
+        st80::loadBootstrapClasses(heap, "Root subclass: #Counter.");
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Duplicate class declaration: Counter") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected a registered class name to be rejected on redeclaration");
+}
+
+void rejectsInvalidClassHierarchySourceBeforeRegistration() {
+    constexpr auto invalidDeclaration = "Expected superclass subclass: #Name. in bootstrap hierarchy";
+    constexpr std::array cases{
+        std::pair{"123 subclass: #Class.", invalidDeclaration},
+        std::pair{"nil invalid: #Class.", invalidDeclaration},
+        std::pair{"nil subclass: Class.", invalidDeclaration},
+        std::pair{"nil subclass: #Class", invalidDeclaration},
+        std::pair{"nil subclass: #'Class", "Unterminated class name symbol"},
+        std::pair{"nil subclass: #'Class class'.", invalidDeclaration},
+        std::pair{"nil subclass: #Root.", "Bootstrap hierarchy requires Class"},
+        std::pair{"nil subclass: #Class. Missing subclass: #Counter.", "Unknown superclass: Missing"},
+        std::pair{"nil subclass: #Class. Class subclass: #Class.", "Duplicate class declaration: Class"},
+        std::pair{"nil subclass: #Class.", "Bootstrap hierarchy requires Metaclass"},
+        std::pair{"nil subclass: #Class. Class subclass: #Metaclass.", "Missing bootstrap class: Counter"},
+    };
+    Heap heap;
+    constexpr std::string_view required[]{"Counter"};
+    for (const auto& [source, expected] : cases) {
+        try {
+            st80::loadBootstrapClasses(heap, source, required);
+        } catch (const st80::BootstrapSourceError& error) {
+            if (std::string_view{error.what()} != expected) {
+                throw;
+            }
+            if (heap.findClass("Class") || heap.findClass("Root")) {
+                throw std::runtime_error("Invalid source must leave the class registry untouched");
+            }
+            continue;
+        }
+        throw std::runtime_error("Expected the invalid hierarchy to be rejected");
+    }
+
+    static_cast<void>(heap.newClass("Class class", {}));
+    try {
+        st80::loadBootstrapClasses(heap, "nil subclass: #Class. Class subclass: #Metaclass.");
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Duplicate metaclass: Class class" && !heap.findClass("Class")) {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected the existing metaclass name to be rejected before registration");
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -972,6 +1180,7 @@ int main(int argc, char* argv[]) {
         TestCase{"compilesIfTrueWithTrueReceiver", compilesIfTrueWithTrueReceiver},
         TestCase{"compilesIfTrueWithFalseReceiver", compilesIfTrueWithFalseReceiver},
         TestCase{"rejectsInvalidBootstrapExpressions", rejectsInvalidBootstrapExpressions},
+        TestCase{"characterLiteralsRequireTheCharacterTable", characterLiteralsRequireTheCharacterTable},
         TestCase{"enforcesBootstrapExpressionLimits", enforcesBootstrapExpressionLimits},
         TestCase{"loadsFirstByteOfFromSmalltalkSource", loadsFirstByteOfFromSmalltalkSource},
         TestCase{"compilesScannerIndexFromSource", compilesScannerIndexFromSource},
@@ -1001,6 +1210,13 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidTemporaryDeclarations", rejectsInvalidTemporaryDeclarations},
         TestCase{"loadsBinaryPrimitiveMethodWithFallback", loadsBinaryPrimitiveMethodWithFallback},
         TestCase{"rejectsInvalidPrimitiveDeclarations", rejectsInvalidPrimitiveDeclarations},
+        TestCase{"loadsBinaryMethodsOnTheirDeclaredClass", loadsBinaryMethodsOnTheirDeclaredClass},
+        TestCase{"rejectsMissingOrUnknownMethodClass", rejectsMissingOrUnknownMethodClass},
+        TestCase{"compilesLexicalSuperSends", compilesLexicalSuperSends},
+        TestCase{"rejectsInvalidSuperAndKeywordSends", rejectsInvalidSuperAndKeywordSends},
+        TestCase{"comparesTwoTemporariesInAnIdentityGuard", comparesTwoTemporariesInAnIdentityGuard},
+        TestCase{"loadsClassHierarchyFromSource", loadsClassHierarchyFromSource},
+        TestCase{"rejectsInvalidClassHierarchySourceBeforeRegistration", rejectsInvalidClassHierarchySourceBeforeRegistration},
     };
     return st80::test::runTests(argc, argv, cases);
 }

@@ -1,2 +1,0 @@
-yourself
-    ^self

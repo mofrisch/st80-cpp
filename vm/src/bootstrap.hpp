@@ -5,7 +5,23 @@
 namespace st80 {
 
 struct BootstrapObjects {
+    Oop classClass;
+    Oop objectClass;
+    Oop magnitudeClass;
+    Oop booleanClass;
     Oop smallIntegerClass;
+    Oop classSelector;
+    Oop classNameSelector;
+    Oop superclassSelector;
+    Oop notSelector;
+    Oop isNilSelector;
+    Oop notNilSelector;
+    Oop asciiValueSelector;
+    Oop asStringSelector;
+    Oop instVarAtSelector;
+    Oop isMemberOfSelector;
+    Oop isKindOfSelector;
+    Oop inheritsFromSelector;
     Oop yourselfSelector;
     Oop additionSelector;
     Oop subtractionSelector;
@@ -17,6 +33,7 @@ struct BootstrapObjects {
     Oop nextByteSelector;
     Oop stringClass;
     Oop byteAtSelector;
+    Oop stringAtSelector;
     Oop identitySelector;
     Oop equalitySelector;
     Oop lessThanSelector;
@@ -26,8 +43,12 @@ struct BootstrapObjects {
     Oop notEqualSelector;
     Oop floorDivideSelector;
     Oop moduloSelector;
+    Oop quotientSelector;
+    Oop conjunctionSelector;
+    Oop disjunctionSelector;
     Oop byteWriteBufferClass;
     Oop nextPutByteSelector;
+    Oop nextPutQuotedByteSelector;
     Oop contentsSelector;
     Oop standardOutput;
     Oop sizeSelector;

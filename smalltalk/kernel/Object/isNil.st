@@ -1,0 +1,2 @@
+Object>>isNil
+    ^false

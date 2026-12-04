@@ -2,7 +2,7 @@
     "cmake.sourceDirectory": "/Users/mo/Development/st80-cpp/vm",
     "cmake.ctest.testSuiteDelimiter": "\\.",
     "files.associations": {
-        "**/smalltalk/compiler/**/*.st": "st80-smalltalk"
+        "**/smalltalk/**/*.st": "st80-smalltalk"
     },
     "[st80-smalltalk]": {
         "editor.semanticHighlighting.enabled": true

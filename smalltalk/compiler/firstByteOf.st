@@ -1,2 +1,2 @@
-firstByteOf: source
+Object>>firstByteOf: source
     ^source byteAt: 1

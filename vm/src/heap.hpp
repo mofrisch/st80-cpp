@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -36,20 +37,32 @@ public:
     Heap& operator=(const Heap&) = delete;
 
     [[nodiscard]] Oop newInstance(Oop klass, std::size_t fieldCount);
+    [[nodiscard]] Oop newClass(std::string_view name, Oop klass, Oop superclass = {},
+                               std::size_t fieldCount = 0);
+    [[nodiscard]] std::optional<Oop> findClass(std::string_view name) const;
+    [[nodiscard]] bool isClass(Oop object) const;
+    [[nodiscard]] std::string_view className(Oop object) const;
+    [[nodiscard]] Oop superclassOf(Oop klass) const;
 
     [[nodiscard]] Oop newBoolean(Oop klass, bool value);
     [[nodiscard]] std::optional<bool> asBoolean(Oop object) const;
+    [[nodiscard]] std::optional<Oop> characterObject(unsigned char code) const noexcept;
     // Returns the canonical Boolean installed by the bootstrap, if present.
     [[nodiscard]] std::optional<Oop> booleanObject(bool value) const noexcept;
     [[nodiscard]] Oop nilObject() const noexcept;
 
     [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
+    // Returns a canonical operand for the four compact integer pushes after bootstrap.
+    [[nodiscard]] std::optional<Oop> smallIntegerConstant(std::int64_t value) const noexcept;
     // Checks that the size fits a SmallInteger and uses the heap's bootstrap class.
     [[nodiscard]] Oop newSmallIntegerFromSize(std::size_t value);
     [[nodiscard]] bool isSmallInteger(Oop object) const;
     [[nodiscard]] std::int64_t smallIntegerValue(Oop object) const;
 
     [[nodiscard]] Oop newString(Oop klass, std::string_view text);
+    // Reuses the same immutable Symbol for each spelling within this heap.
+    [[nodiscard]] Oop internSymbol(std::string_view spelling);
+    [[nodiscard]] std::optional<Oop> findSymbol(std::string_view spelling) const;
     [[nodiscard]] bool isString(Oop object) const;
     // The returned view refers to the heap's own copy and remains valid until heap destruction.
     [[nodiscard]] std::string_view stringValue(Oop object) const;
@@ -73,9 +86,10 @@ public:
 
     // Replaces any method already installed for this class and selector.
     void installMethod(Oop klass, Oop selector, Oop method);
-    // Checks the given class only. The heap has no superclass lookup yet.
+    // Checks the receiver's class first, then searches its superclass chain.
     [[nodiscard]] std::optional<Oop> lookupMethod(Oop klass, Oop selector) const;
 
+    [[nodiscard]] bool hasPointerFields(Oop object) const;
     // These views remain valid until the heap is destroyed, even when it grows.
     [[nodiscard]] std::span<Oop> fields(Oop object);
     [[nodiscard]] std::span<const Oop> fields(Oop object) const;
@@ -85,13 +99,16 @@ public:
 private:
     friend BootstrapObjects bootstrap(Heap& heap);
 
-    enum class Format { instance, compiledMethod, smallInteger, string, boolean, byteWriteBuffer };
+    enum class Format { instance, classObject, compiledMethod, smallInteger, string, boolean, byteWriteBuffer };
 
     struct SpecialObjects {
         Oop smallIntegerClass;
         Oop nilObject;
         Oop trueObject;
         Oop falseObject;
+        Oop invalidExpression;
+        std::array<Oop, 4> smallIntegerConstants;
+        std::array<Oop, 256> characters;
     };
 
     // Every block starts with this header, followed by Oop slots and then a byte payload.
@@ -105,11 +122,18 @@ private:
         std::size_t slotCount;
         std::size_t byteCount;
         std::size_t temporaryCount = 0;
+        Oop superclass{};
     };
 
+    using NameTable = std::map<std::string, Oop, std::less<>>;
+
     [[nodiscard]] std::unique_ptr<std::byte[]> allocate(Header metadata) const;
+    [[nodiscard]] std::unique_ptr<std::byte[]> allocateString(Oop klass, std::string_view text) const;
+    [[nodiscard]] Oop appendNamedObject(NameTable& names, std::string_view name, std::unique_ptr<std::byte[]> storage);
     [[nodiscard]] std::byte* block(Oop object) const;
     [[nodiscard]] std::byte* block(Oop object, Format expected) const;
+    [[nodiscard]] std::byte* fieldBlock(Oop object) const;
+    static bool isPointerFieldFormat(Format format) noexcept;
 
     static Header& header(std::byte* storage);
     static std::span<Oop> slots(std::byte* storage);
@@ -118,6 +142,8 @@ private:
     // Each block has its own allocation, so growing the handle table leaves payloads in place.
     std::vector<std::unique_ptr<std::byte[]>> objects_;
     std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
+    NameTable namedClasses_;
+    NameTable internedSymbols_;
     // Writer payloads grow independently of their fixed heap blocks.
     std::map<std::size_t, std::string> byteBuffers_;
     std::optional<SpecialObjects> specialObjects_;

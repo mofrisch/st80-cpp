@@ -25,6 +25,36 @@ Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
     return Oop(objects_.size());
 }
 
+Oop Heap::newClass(std::string_view name, Oop klass, Oop superclass, std::size_t fieldCount) {
+    if (name.empty() || namedClasses_.contains(name)) {
+        throw std::invalid_argument("Class name must be nonempty and unique");
+    }
+    if (superclass != Oop{}) {
+        static_cast<void>(block(superclass, Format::classObject));
+    }
+    auto storage = allocate({klass, Format::classObject, 0, fieldCount, name.size(), 0, superclass});
+    std::memcpy(bytePayload(storage.get()).data(), name.data(), name.size());
+    return appendNamedObject(namedClasses_, name, std::move(storage));
+}
+
+std::optional<Oop> Heap::findClass(std::string_view name) const {
+    const auto found = namedClasses_.find(name);
+    return found == namedClasses_.end() ? std::nullopt : std::optional{found->second};
+}
+
+bool Heap::isClass(Oop object) const {
+    return object != Oop{} && header(block(object)).format == Format::classObject;
+}
+
+std::string_view Heap::className(Oop object) const {
+    const auto bytes = bytePayload(block(object, Format::classObject));
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+Oop Heap::superclassOf(Oop klass) const {
+    return header(block(klass, Format::classObject)).superclass;
+}
+
 Oop Heap::newBoolean(Oop klass, bool value) {
     auto storage = allocate({klass, Format::boolean, 0, 0, 1});
     bytePayload(storage.get()).front() = static_cast<std::byte>(value);
@@ -54,11 +84,25 @@ Oop Heap::nilObject() const noexcept {
     return specialObjects_ ? specialObjects_->nilObject : Oop{};
 }
 
+std::optional<Oop> Heap::characterObject(unsigned char code) const noexcept {
+    if (!specialObjects_) {
+        return std::nullopt;
+    }
+    return specialObjects_->characters[code];
+}
+
 Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
     auto storage = allocate({klass, Format::smallInteger, 0, 0, sizeof(value)});
     std::memcpy(bytePayload(storage.get()).data(), &value, sizeof(value));
     objects_.push_back(std::move(storage));
     return Oop(objects_.size());
+}
+
+std::optional<Oop> Heap::smallIntegerConstant(std::int64_t value) const noexcept {
+    if (!specialObjects_ || value < -1 || value > 2) {
+        return std::nullopt;
+    }
+    return specialObjects_->smallIntegerConstants[static_cast<std::size_t>(value + 1)];
 }
 
 Oop Heap::newSmallIntegerFromSize(std::size_t value) {
@@ -81,10 +125,31 @@ std::int64_t Heap::smallIntegerValue(Oop object) const {
 }
 
 Oop Heap::newString(Oop klass, std::string_view text) {
+    objects_.push_back(allocateString(klass, text));
+    return Oop(objects_.size());
+}
+
+Oop Heap::internSymbol(std::string_view spelling) {
+    const auto symbolClass = findClass("Symbol").value_or(Oop{});
+    if (const auto found = internedSymbols_.find(spelling); found != internedSymbols_.end()) {
+        const auto symbol = found->second;
+        if (symbolClass != Oop{} && classOf(symbol) == Oop{}) {
+            setClass(symbol, symbolClass);
+        }
+        return symbol;
+    }
+    return appendNamedObject(internedSymbols_, spelling, allocateString(symbolClass, spelling));
+}
+
+std::optional<Oop> Heap::findSymbol(std::string_view spelling) const {
+    const auto found = internedSymbols_.find(spelling);
+    return found == internedSymbols_.end() ? std::nullopt : std::optional{found->second};
+}
+
+std::unique_ptr<std::byte[]> Heap::allocateString(Oop klass, std::string_view text) const {
     auto storage = allocate({klass, Format::string, 0, 0, text.size()});
     std::ranges::copy(std::as_bytes(std::span{text}), bytePayload(storage.get()).begin());
-    objects_.push_back(std::move(storage));
-    return Oop(objects_.size());
+    return storage;
 }
 
 bool Heap::isString(Oop object) const {
@@ -125,6 +190,9 @@ Oop Heap::byteWriteBufferContents(Oop buffer) {
 
 Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
     std::span<const std::byte> bytecodes, unsigned int primitiveNumber, std::size_t temporaryCount) {
+    if (klass == Oop{}) {
+        klass = findClass("CompiledMethod").value_or(Oop{});
+    }
     auto storage = allocate(
         {klass, Format::compiledMethod, primitiveNumber, literals.size(), bytecodes.size(), temporaryCount});
     std::ranges::copy(literals, slots(storage.get()).begin());
@@ -154,26 +222,45 @@ void Heap::setClass(Oop object, Oop klass) {
 
 void Heap::installMethod(Oop klass, Oop selector, Oop method) {
     // Resolve every handle before changing the method table. The selector is used by identity.
-    static_cast<void>(block(klass, Format::instance));
+    static_cast<void>(fieldBlock(klass));
     static_cast<void>(block(selector));
     static_cast<void>(block(method, Format::compiledMethod));
     methods_.insert_or_assign({klass.index_, selector.index_}, method);
 }
 
 std::optional<Oop> Heap::lookupMethod(Oop klass, Oop selector) const {
-    const auto entry = methods_.find({klass.index_, selector.index_});
-    if (entry == methods_.end()) {
-        return std::nullopt;
+    for (auto current = klass; current.index_ != 0 && current.index_ <= objects_.size();
+         current = header(objects_[current.index_ - 1].get()).superclass) {
+        const auto entry = methods_.find({current.index_, selector.index_});
+        if (entry != methods_.end()) {
+            return entry->second;
+        }
     }
-    return entry->second;
+    return std::nullopt;
 }
 
 std::span<Oop> Heap::fields(Oop object) {
-    return slots(block(object, Format::instance));
+    return slots(fieldBlock(object));
 }
 
 std::span<const Oop> Heap::fields(Oop object) const {
-    return slots(block(object, Format::instance));
+    return slots(fieldBlock(object));
+}
+
+bool Heap::hasPointerFields(Oop object) const {
+    return object != Oop{} && isPointerFieldFormat(header(block(object)).format);
+}
+
+bool Heap::isPointerFieldFormat(Format format) noexcept {
+    return format == Format::instance || format == Format::classObject;
+}
+
+std::byte* Heap::fieldBlock(Oop object) const {
+    auto* storage = block(object);
+    if (!isPointerFieldFormat(header(storage).format)) {
+        throw std::invalid_argument("Unexpected Smalltalk object format");
+    }
+    return storage;
 }
 
 std::span<const Oop> Heap::literals(Oop method) const {
@@ -182,6 +269,18 @@ std::span<const Oop> Heap::literals(Oop method) const {
 
 std::span<const std::byte> Heap::bytecodes(Oop method) const {
     return bytePayload(block(method, Format::compiledMethod));
+}
+
+Oop Heap::appendNamedObject(NameTable& names, std::string_view name, std::unique_ptr<std::byte[]> storage) {
+    const auto count = objects_.size();
+    // Reserve room before registering the name so appending the object cannot fail.
+    if (count == objects_.capacity()) {
+        objects_.reserve(std::max(count + 1, std::min(objects_.max_size(), count * 2)));
+    }
+    const Oop object{count + 1};
+    names.emplace(name, object);
+    objects_.push_back(std::move(storage));
+    return object;
 }
 
 std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {

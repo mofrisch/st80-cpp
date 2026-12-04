@@ -1,4 +1,4 @@
-printResultOf: line
+TerminalOutput>>printResultOf: line
     | count value text lineFeed |
     count := line size.
     (count = 0) ifTrue: [ ^line ].

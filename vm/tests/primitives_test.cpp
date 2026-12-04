@@ -62,6 +62,27 @@ void comparesObjectIdentityOnReadOnlyHeap() {
     expectResult(heap, distinct, objects.falseObject, "Identity must return false for distinct instances");
 }
 
+void comparesSmallIntegerIdentityByValue() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto sameValue = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto differentValue = heap.newSmallInteger(objects.smallIntegerClass, -42);
+    if (integer == sameValue) {
+        throw std::runtime_error("Identity test requires separate heap boxes");
+    }
+
+    const auto expectIdentity = [&](st80::Oop receiver, st80::Oop argument, st80::Oop expected) {
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{receiver, argument, objects.identitySelector}, sendOneAndReturn);
+        expectResult(heap, caller, expected, "SmallInteger identity must reflect immediate-value semantics");
+    };
+    expectIdentity(integer, sameValue, objects.trueObject);
+    expectIdentity(integer, differentValue, objects.falseObject);
+    expectIdentity(integer, objects.nilObject, objects.falseObject);
+    expectIdentity(objects.nilObject, integer, objects.falseObject);
+}
+
 void declinesObjectIdentityWithoutBooleansOrWithWrongArity() {
     Heap heap;
     const auto receiver = heap.newInstance({}, 0);
@@ -191,6 +212,92 @@ void expectPrimitiveError(Operation operation, std::string_view expected) {
         throw;
     }
     throw std::runtime_error("Expected primitive to report: " + std::string{expected});
+}
+
+void rejectsInvalidClassReflectionInvocations() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    for (const auto primitive : {st80::Primitive::className, st80::Primitive::classSuperclass}) {
+        if (st80::tryPrimitive(heap, &heap, primitive, objects.classClass, std::array{objects.nilObject}) ||
+            st80::tryPrimitive(heap, &heap, primitive, objects.nilObject, {}) ||
+            st80::tryPrimitive(heap, &heap, primitive, st80::Oop{}, {})) {
+            throw std::runtime_error("Class reflection must decline arguments and non-class receivers");
+        }
+    }
+    const auto method = st80::compileBootstrapExpression(heap, objects, "SmallInteger name");
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::executeMethod(std::as_const(heap), method));
+    }, "Class name requires a mutable heap");
+}
+
+void internsOrdinaryClassNamesAsSymbols() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto nameOf = [&](st80::Oop klass) {
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{klass, objects.classNameSelector}, sendUnaryAndReturn);
+        return st80::executeMethod(heap, caller);
+    };
+    const auto name = nameOf(objects.smallIntegerClass);
+    if (name != heap.internSymbol("SmallInteger") || heap.classOf(name) != heap.findClass("Symbol") ||
+        heap.stringValue(name) != "SmallInteger") {
+        throw std::runtime_error("A named class must answer its interned Symbol");
+    }
+
+    const auto metaclassName = nameOf(heap.classOf(objects.smallIntegerClass));
+    if (heap.classOf(metaclassName) != objects.stringClass || heap.stringValue(metaclassName) != "SmallInteger class") {
+        throw std::runtime_error("A metaclass must display the name of its class side");
+    }
+}
+
+void readsPointerFieldsByOneBasedIndex() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto method = heap.lookupMethod(objects.objectClass, objects.instVarAtSelector);
+    if (!method || heap.primitiveNumber(*method) != 73) {
+        throw std::runtime_error("Object instVarAt: must use Blue Book primitive 73");
+    }
+
+    const auto instance = heap.newInstance(objects.objectClass, 3);
+    const auto classObject = heap.newClass("PointerSlotFixture", objects.classClass, objects.objectClass, 1);
+    heap.fields(instance)[0] = objects.trueObject;
+    heap.fields(instance)[1] = objects.nilObject;
+    heap.fields(classObject)[0] = objects.falseObject;
+    const auto expectField = [&](st80::Oop receiver, std::int64_t field, st80::Oop expected) {
+        const auto index = heap.newSmallInteger(objects.smallIntegerClass, field);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{receiver, index, objects.instVarAtSelector}, sendOneAndReturn);
+        expectResult(heap, caller, expected, "instVarAt: must return the original reference in the indexed field");
+    };
+    expectField(instance, 1, objects.trueObject);
+    expectField(instance, 2, objects.nilObject);
+    expectField(instance, 3, {});
+    expectField(classObject, 1, objects.falseObject);
+}
+
+void declinesUnsupportedInstanceVariableReads() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto instance = heap.newInstance(objects.objectClass, 1);
+    const auto string = heap.newString(objects.stringClass, "x");
+    const auto index = heap.newSmallInteger(objects.smallIntegerClass, 1);
+    constexpr auto instVarAt = st80::Primitive::objectInstVarAt;
+    if (st80::tryPrimitive(heap, nullptr, instVarAt, instance, {}) ||
+        st80::tryPrimitive(heap, nullptr, instVarAt, instance, std::array{index, index}) ||
+        st80::tryPrimitive(heap, nullptr, instVarAt, instance, std::array{objects.nilObject}) ||
+        st80::tryPrimitive(heap, nullptr, instVarAt, string, std::array{index}) ||
+        st80::tryPrimitive(heap, nullptr, instVarAt, index, std::array{index}) ||
+        st80::tryPrimitive(heap, nullptr, instVarAt, {}, std::array{index})) {
+        throw std::runtime_error("instVarAt: must decline unsupported receivers, arguments or arity");
+    }
+
+    for (const auto invalid : {std::int64_t{0}, std::int64_t{-1}, std::int64_t{2},
+                               std::numeric_limits<std::int64_t>::max()}) {
+        const auto invalidIndex = heap.newSmallInteger(objects.smallIntegerClass, invalid);
+        if (st80::tryPrimitive(heap, nullptr, instVarAt, instance, std::array{invalidIndex})) {
+            throw std::runtime_error("instVarAt: must decline an index outside the pointer fields");
+        }
+    }
 }
 
 void validatesSmallIntegerSubtractionBounds() {
@@ -335,6 +442,63 @@ void validatesSmallIntegerDivision() {
         static_cast<void>(st80::tryPrimitive(
             heap, &heap, Primitive::smallIntegerFloorDivide, minimum, std::array{minusOne}));
     }, "SmallInteger floor division overflow");
+}
+
+void dividesSmallIntegersRoundingTowardZero() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto method = heap.lookupMethod(objects.smallIntegerClass, objects.quotientSelector);
+    if (!method || heap.primitiveNumber(*method) != 13) {
+        throw std::runtime_error("SmallInteger quo: must use Blue Book primitive 13");
+    }
+
+    struct QuotientCase {
+        std::int64_t dividend;
+        std::int64_t divisor;
+        std::int64_t quotient;
+    };
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr std::array cases{
+        QuotientCase{43, 10, 4},
+        QuotientCase{-43, 10, -4},
+        QuotientCase{43, -10, -4},
+        QuotientCase{-43, -10, 4},
+        QuotientCase{-1, 2, 0},
+        QuotientCase{minimum, 1, minimum},
+    };
+    for (const auto& test : cases) {
+        const auto receiver = heap.newSmallInteger(objects.smallIntegerClass, test.dividend);
+        const auto argument = heap.newSmallInteger(objects.smallIntegerClass, test.divisor);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{receiver, argument, objects.quotientSelector}, sendOneAndReturn);
+        const auto result = st80::executeMethod(heap, caller);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != test.quotient) {
+            throw std::runtime_error("SmallInteger quo: must truncate toward zero");
+        }
+    }
+}
+
+void fallsBackWhenSmallIntegerQuotientCannotBeRepresented() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto minimum = std::numeric_limits<std::int64_t>::min();
+    const auto dividend = heap.newSmallInteger(klass, minimum);
+    constexpr std::array returnArgument{
+        static_cast<std::byte>(st80::Opcode::pushTemporary), st80::test::returnTop,
+    };
+    const auto method = heap.newCompiledMethod(
+        {}, {}, returnArgument, std::to_underlying(st80::Primitive::smallIntegerQuotient), 1);
+    heap.installMethod(klass, selector, method);
+
+    for (const auto divisor : {0, -1}) {
+        const auto argument = heap.newSmallInteger(klass, divisor);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{dividend, argument, selector}, sendOneAndReturn);
+        if (st80::executeMethod(heap, caller) != argument) {
+            throw std::runtime_error("Failed SmallInteger quo: must pass its argument to the fallback");
+        }
+    }
 }
 
 void readsBytesAndReturnsNilAtEndOfInput() {
@@ -650,6 +814,63 @@ void readsUnsignedStringBytes() {
     }
 }
 
+void readsCanonicalCharactersByStringAt() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto method = heap.lookupMethod(objects.stringClass, objects.stringAtSelector);
+    if (!method || heap.primitiveNumber(*method) != 63) {
+        throw std::runtime_error("String at: must use Blue Book primitive 63");
+    }
+
+    const std::string bytes{'\0', 'x', '\xff'};
+    const auto string = heap.newString(objects.stringClass, bytes);
+    const auto copy = heap.newString(objects.stringClass, bytes);
+    const auto characterClass = heap.findClass("Character").value();
+    for (std::size_t offset = 0; offset < bytes.size(); ++offset) {
+        const auto code = static_cast<unsigned char>(bytes[offset]);
+        const auto index = heap.newSmallInteger(objects.smallIntegerClass, static_cast<std::int64_t>(offset + 1));
+        const auto character = heap.characterObject(code).value();
+        if (heap.classOf(character) != characterClass || heap.smallIntegerValue(heap.fields(character).front()) != code) {
+            throw std::runtime_error("Expected a Character containing the byte's code");
+        }
+        for (const auto receiver : {string, copy}) {
+            const auto caller = heap.newCompiledMethod(
+                {}, std::array{receiver, index, objects.stringAtSelector}, sendOneAndReturn);
+            expectResult(heap, caller, character, "String at: must reuse the canonical Character across sends");
+        }
+    }
+}
+
+void fallsBackForInvalidStringAtIndex() {
+    Heap heap;
+    constexpr auto at = st80::Primitive::stringAt;
+    const auto stringClass = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto string = heap.newString(stringClass, "x");
+    const auto index = heap.newSmallInteger({}, 1);
+    if (st80::tryPrimitive(heap, nullptr, at, string, std::array{index})) {
+        throw std::runtime_error("String at: must decline when no Character table is installed");
+    }
+
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array returnArgument{
+        static_cast<std::byte>(st80::Opcode::pushTemporary), st80::test::returnTop,
+    };
+    const auto method = heap.newCompiledMethod({}, {}, returnArgument, std::to_underlying(at), 1);
+    heap.installMethod(stringClass, selector, method);
+    const std::array invalidIndices{
+        heap.newSmallInteger(objects.smallIntegerClass, 0),
+        heap.newSmallInteger(objects.smallIntegerClass, -1),
+        heap.newSmallInteger(objects.smallIntegerClass, 2),
+        heap.newSmallInteger(objects.smallIntegerClass, std::numeric_limits<std::int64_t>::max()),
+        objects.nilObject,
+    };
+    for (const auto invalid : invalidIndices) {
+        const auto caller = heap.newCompiledMethod({}, std::array{string, invalid, selector}, sendOneAndReturn);
+        expectResult(heap, caller, invalid, "Failed String at: must pass its index to the fallback");
+    }
+}
+
 void declinesStringByteAtForInvalidOperands() {
     Heap heap;
     const auto receiver = heap.newString({}, "42");
@@ -752,9 +973,12 @@ void rejectsInvalidByteWriteBufferNewInvocation() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     constexpr auto newBuffer = st80::Primitive::byteWriteBufferNew;
+    const auto unbound = heap.newCompiledMethod({}, {}, {}, std::to_underlying(newBuffer));
     if (st80::tryPrimitive(heap, &heap, newBuffer, objects.byteWriteBufferClass, std::array{objects.nilObject}) ||
         st80::tryPrimitive(heap, &heap, newBuffer, st80::Oop{}, {}) ||
-        st80::tryPrimitive(heap, &heap, newBuffer, objects.nilObject, {})) {
+        st80::tryPrimitive(heap, &heap, newBuffer, objects.nilObject, {}) ||
+        st80::tryPrimitive(heap, &heap, newBuffer, objects.byteWriteBufferClass, {}) ||
+        st80::tryPrimitive(heap, &heap, newBuffer, objects.byteWriteBufferClass, {}, nullptr, nullptr, unbound)) {
         throw std::runtime_error("ByteWriteBuffer new must decline extra arguments and missing class metadata");
     }
 
@@ -819,7 +1043,12 @@ int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
+        TestCase{"rejectsInvalidClassReflectionInvocations", rejectsInvalidClassReflectionInvocations},
+        TestCase{"internsOrdinaryClassNamesAsSymbols", internsOrdinaryClassNamesAsSymbols},
+        TestCase{"readsPointerFieldsByOneBasedIndex", readsPointerFieldsByOneBasedIndex},
+        TestCase{"declinesUnsupportedInstanceVariableReads", declinesUnsupportedInstanceVariableReads},
         TestCase{"comparesObjectIdentityOnReadOnlyHeap", comparesObjectIdentityOnReadOnlyHeap},
+        TestCase{"comparesSmallIntegerIdentityByValue", comparesSmallIntegerIdentityByValue},
         TestCase{"declinesObjectIdentityWithoutBooleansOrWithWrongArity",
                  declinesObjectIdentityWithoutBooleansOrWithWrongArity},
         TestCase{"rejectsSmallIntegerAdditionOverflow", rejectsSmallIntegerAdditionOverflow},
@@ -833,6 +1062,8 @@ int main(int argc, char* argv[]) {
                  declinesSmallIntegerEqualityForInvalidOperands},
         TestCase{"dividesSmallIntegersRoundingDown", dividesSmallIntegersRoundingDown},
         TestCase{"validatesSmallIntegerDivision", validatesSmallIntegerDivision},
+        TestCase{"dividesSmallIntegersRoundingTowardZero", dividesSmallIntegersRoundingTowardZero},
+        TestCase{"fallsBackWhenSmallIntegerQuotientCannotBeRepresented", fallsBackWhenSmallIntegerQuotientCannotBeRepresented},
         TestCase{"readsBytesAndReturnsNilAtEndOfInput", readsBytesAndReturnsNilAtEndOfInput},
         TestCase{"detectsEndOfInputByNilIdentity", detectsEndOfInputByNilIdentity},
         TestCase{"detectsLineFeedBySmallIntegerEquality", detectsLineFeedBySmallIntegerEquality},
@@ -848,6 +1079,8 @@ int main(int argc, char* argv[]) {
         TestCase{"returnsInvalidExpressionForRejectedSource", returnsInvalidExpressionForRejectedSource},
         TestCase{"propagatesBootstrapEvaluationRuntimeErrors", propagatesBootstrapEvaluationRuntimeErrors},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
+        TestCase{"readsCanonicalCharactersByStringAt", readsCanonicalCharactersByStringAt},
+        TestCase{"fallsBackForInvalidStringAtIndex", fallsBackForInvalidStringAtIndex},
         TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},
         TestCase{"rejectsStringByteAtOnReadOnlyHeap", rejectsStringByteAtOnReadOnlyHeap},

@@ -1,4 +1,4 @@
-printNegativeOn: stream
+SmallInteger>>printNegativeOn: stream
     | minus quotient digit zero |
     minus := 45.
     stream nextPutByte: minus.
