@@ -1,0 +1,2 @@
+Integer>>denominator
+    ^1

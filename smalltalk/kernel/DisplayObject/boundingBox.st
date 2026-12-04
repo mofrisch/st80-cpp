@@ -1,0 +1,2 @@
+DisplayObject>>boundingBox
+    ^self computeBoundingBox

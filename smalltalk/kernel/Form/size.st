@@ -1,0 +1,2 @@
+Form>>size
+    ^bits size

@@ -1,0 +1,2 @@
+DisplayObject>>computeBoundingBox
+    ^self subclassResponsibility

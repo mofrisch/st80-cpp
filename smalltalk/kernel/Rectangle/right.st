@@ -1,0 +1,2 @@
+Rectangle>>right
+    ^corner x

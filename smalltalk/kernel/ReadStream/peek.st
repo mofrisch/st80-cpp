@@ -1,0 +1,2 @@
+ReadStream>>peek
+    ^self readPeek

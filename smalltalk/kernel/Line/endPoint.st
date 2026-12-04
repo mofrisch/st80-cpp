@@ -1,0 +1,2 @@
+Line>>endPoint
+    ^self last

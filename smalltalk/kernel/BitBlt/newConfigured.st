@@ -1,0 +1,2 @@
+BitBlt class>>destForm: destination sourceForm: source halftoneForm: halftone combinationRule: rule destOrigin: destinationPoint sourceOrigin: sourcePoint extent: extentPoint clipRect: clippingRectangle
+    ^self new setDestForm: destination sourceForm: source halftoneForm: halftone combinationRule: rule destOrigin: destinationPoint sourceOrigin: sourcePoint extent: extentPoint clipRect: clippingRectangle

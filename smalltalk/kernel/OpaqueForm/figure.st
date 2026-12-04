@@ -1,0 +1,2 @@
+OpaqueForm>>figure
+    ^figure

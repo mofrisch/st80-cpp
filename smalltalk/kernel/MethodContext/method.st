@@ -1,0 +1,2 @@
+MethodContext>>method
+    ^method

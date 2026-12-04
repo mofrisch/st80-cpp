@@ -1,0 +1,2 @@
+RunArray>>values
+    ^values

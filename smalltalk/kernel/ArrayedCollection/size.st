@@ -1,0 +1,2 @@
+ArrayedCollection>>size
+    ^self basicSize

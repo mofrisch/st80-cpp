@@ -203,7 +203,7 @@ void rejectsInvalidBootstrapExpressions() {
     const auto objects = st80::bootstrap(heap);
     constexpr std::array invalidExpressions{
         std::pair{"yourself", "Expected a decimal SmallInteger literal"},
-        std::pair{"42x", "Unsupported unary message"},
+        std::pair{"42 unsupportedUnaryMessage", "Unsupported unary message"},
         std::pair{"9223372036854775808", "SmallInteger literal out of range"},
         std::pair{"42 unknown", "Unsupported unary message"},
         std::pair{"1 +", "Expected a decimal SmallInteger literal"},
@@ -211,14 +211,12 @@ void rejectsInvalidBootstrapExpressions() {
         std::pair{"2 + (3 * 4", "Expected a closing parenthesis"},
         std::pair{"2 + ()", "Expected a decimal SmallInteger literal"},
         std::pair{"2 + 3)", "Unexpected text after expression"},
-        std::pair{"false ifFalse: [ 42 ]", "Unexpected text after expression"},
         std::pair{"#", "Expected a Symbol after #"},
         std::pair{"$", "Expected a character after $"},
         std::pair{"'unfinished", "Unterminated String literal"},
         std::pair{"true ifTrue: 42 ]", "Expected a bracketed block after ifTrue:"},
         std::pair{"false ifTrue: [ 42", "Expected a bracketed block after ifTrue:"},
-        std::pair{"true ifTrue: []", "Expected a decimal SmallInteger literal"},
-        std::pair{"false ifTrue: [ 42x ]", "Unsupported unary message"},
+        std::pair{"false ifTrue: [ 42 unsupportedUnaryMessage ]", "Unsupported unary message"},
     };
 
     for (const auto& [source, expectedError] : invalidExpressions) {
@@ -802,15 +800,12 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
 }
 
 void rejectsMalformedIfTrueNilGuard() {
-    constexpr auto invalidGuard = "Expected a nil or integer comparison before ifTrue: [^expression]";
+    constexpr auto invalidGuard = "Expected (condition) ifTrue: [^expression]";
     constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     constexpr std::array cases{
-        std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte + 10) ifTrue: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte = nil) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
-        std::pair{"(byte == true) ifTrue: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte ==) ifTrue: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte == nil ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
+        std::pair{"(byte ==) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
+        std::pair{"(byte == nil. ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil) ifFalse: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil) ifTrue: ^byte", invalidGuard},
         std::pair{"(byte == nil) ifTrue: [ byte ]. ^byte", invalidGuard},
@@ -824,19 +819,19 @@ void rejectsMalformedIfTrueNilGuard() {
 }
 
 void rejectsMalformedWhileTrueSource() {
-    constexpr auto invalidLoop = "Expected [temporary = operand] or [true] before whileTrue: [statements]";
+    constexpr auto invalidLoop = "Expected [condition] whileTrue: [statements]";
     constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
     constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
     constexpr std::array cases{
-        std::pair{"[ = 120 ] whileTrue: []. ^byte", invalidLoop},
-        std::pair{"[ byte + 120 ] whileTrue: []. ^byte", invalidLoop},
+        std::pair{"[ = 120 ] whileTrue: []. ^byte", "Expected a decimal SmallInteger literal"},
+        std::pair{"[ byte + 120. ] whileTrue: []. ^byte", invalidLoop},
         std::pair{"[ byte = 120", invalidLoop},
         std::pair{"[ byte = 120 ] whileFalse: []. ^byte", invalidLoop},
         std::pair{"[ byte = 120 ] whileTrue: input nextByte. ^byte", invalidLoop},
         std::pair{"[ unknown = 120 ] whileTrue: []. ^byte", invalidMethod},
-        std::pair{"[ byte = nope ] whileTrue: []. ^byte", "Expected a decimal SmallInteger literal"},
+        std::pair{"[ byte = nope ] whileTrue: []. ^byte", invalidMethod},
         std::pair{"[ byte = 9223372036854775808 ] whileTrue: []. ^byte", "SmallInteger literal out of range"},
-        std::pair{"[ byte = 120 ] whileTrue: [ input nextByte byte ]. ^byte", invalidBody},
+        std::pair{"[ byte = 120 ] whileTrue: [ input nextByte 42 ]. ^byte", invalidBody},
         std::pair{"[ byte = 120 ] whileTrue: [ input nextByte", invalidBody},
         std::pair{"[ byte = 120 ] whileTrue: [ input nextByte.", invalidBody},
         std::pair{"[ byte = 120 ] whileTrue: [] ^byte", invalidMethod},
@@ -913,7 +908,7 @@ void rejectsInvalidBootstrapMethodSource() {
         "secondByteFrom:",
         "secondByteFrom: self\n    ^self nextByte",
         "secondByteFrom: input\n    ^other nextByte",
-        "secondByteFrom: input\n    ^input yourself",
+        "secondByteFrom: input\n    ^input unsupportedUnaryMessage",
         "readLineFrom: input\n    ^self unknownSelector",
         "readLineFrom: input\n    ^self nextPutByte",
         "readLineFrom: input\n    ^self nextPutByte: missingTemporary",
@@ -921,7 +916,7 @@ void rejectsInvalidBootstrapMethodSource() {
         "writeString: text\n    ^text byteAt: missingIndex",
         "printDigitOn: stream\n    ^stream nextPutByte",
         "printDigitOn: stream\n    ^stream nextPutByte: missingByte",
-        "printString\n    ^ByteWriteBuffer contents",
+        "printString\n    ^UnknownKernelClass contents",
         "printString\n    ^self printDigitOn",
         "runFrom: input | buffer | buffer := ByteWriteBuffer new. ^buffer readLineFrom",
         "runFrom: input\n    ^self writeString",
@@ -1165,12 +1160,63 @@ void rejectsInvalidClassHierarchySourceBeforeRegistration() {
     throw std::runtime_error("Expected the existing metaclass name to be rejected before registration");
 }
 
+void validatesNamedAndInheritedInstanceLayoutsBeforeInstallingClasses() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array invalidDeclarations{
+        "Object subclass: #Candidate instanceVariableNames: value.",
+        "Object subclass: #Candidate instanceVariableNames: 'nil'.",
+        "Object subclass: #Candidate instanceVariableNames: 'slot slot'.",
+        "Object subclass: #Candidate instanceVariableNames: 'slot'. Candidate subclass: #Duplicate instanceVariableNames: 'slot'.",
+        "Object subclass: #Candidate. String variableWordSubclass: #WrongFormat.",
+        "String subclass: #Candidate instanceVariableNames: 'slot'.",
+    };
+    for (const auto* declaration : invalidDeclarations) {
+        try {
+            st80::loadBootstrapClasses(heap, declaration);
+        } catch (const st80::BootstrapSourceError&) {
+            if (heap.findClass("Candidate") || heap.findClass("Candidate class")) {
+                throw std::runtime_error("An invalid instance layout must leave the class registry untouched");
+            }
+            continue;
+        }
+        throw std::runtime_error("An invalid instance layout was accepted");
+    }
+
+    st80::loadBootstrapClasses(heap, "Object subclass: #WideLayout instanceVariableNames: "
+        "'a b c d e f g h i j k l m n o p q'.");
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "WideLayout>>testField: number q := number. ^q"));
+    const auto caller = st80::compileBootstrapExpression(heap, objects, "WideLayout new testField: 42");
+    if (heap.smallIntegerValue(st80::executeMethod(heap, caller)) != 42) {
+        throw std::runtime_error("Extended field access must address the declared slot");
+    }
+}
+
+void rejectsMalformedBlocksAndComments() {
+    constexpr std::array cases{
+        std::pair{"block ^[:self | 1]", "Invalid block argument in bootstrap method"},
+        std::pair{"block ^[:a :a | a]", "Invalid block argument in bootstrap method"},
+        std::pair{"block ^[:a a]", "Expected | after block arguments"},
+        std::pair{"block ^[ 1. 2", "Expected a period or closing bracket in block body"},
+        std::pair{"block ^[ ^1. 2 ]", "Expected a period or closing bracket in block body"},
+        std::pair{"block ^(1 + 2", "Expected a closing parenthesis"},
+        std::pair{"block \"unclosed", "Expected the closing quote of a Smalltalk comment"},
+    };
+    for (const auto& [source, expected] : cases) {
+        expectInputMethodRejection(source, expected);
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"compilesSmallIntegerYourself", compilesSmallIntegerYourself},
+        TestCase{"validatesNamedAndInheritedInstanceLayoutsBeforeInstallingClasses",
+                 validatesNamedAndInheritedInstanceLayoutsBeforeInstallingClasses},
+        TestCase{"rejectsMalformedBlocksAndComments", rejectsMalformedBlocksAndComments},
         TestCase{"compilesBootstrapIntegerLiteral", compilesBootstrapIntegerLiteral},
         TestCase{"compilesBootstrapMethodStringLiterals", compilesBootstrapMethodStringLiterals},
         TestCase{"rejectsUnterminatedBootstrapStringLiteral", rejectsUnterminatedBootstrapStringLiteral},

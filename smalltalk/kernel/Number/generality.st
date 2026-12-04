@@ -1,0 +1,2 @@
+Number>>generality
+    ^self subclassResponsibility

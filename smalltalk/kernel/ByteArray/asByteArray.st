@@ -1,0 +1,2 @@
+ByteArray>>asByteArray
+    ^self

@@ -1,0 +1,2 @@
+Integer>>generality
+    ^40

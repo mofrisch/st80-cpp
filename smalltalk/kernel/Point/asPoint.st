@@ -1,0 +1,2 @@
+Point>>asPoint
+    ^self

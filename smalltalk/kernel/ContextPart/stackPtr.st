@@ -1,0 +1,2 @@
+ContextPart>>stackPtr
+    ^stackp

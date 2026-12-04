@@ -1,0 +1,2 @@
+Line>>beginPoint
+    ^self first

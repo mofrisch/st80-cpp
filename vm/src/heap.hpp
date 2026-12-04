@@ -10,12 +10,15 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace st80 {
 
 class Heap;
 struct BootstrapObjects;
+
+enum class IndexingKind { none, pointers, words, bytes };
 
 // An Oop is a one-based index into its owning heap. Zero is the empty handle.
 class Oop {
@@ -43,6 +46,21 @@ public:
     [[nodiscard]] bool isClass(Oop object) const;
     [[nodiscard]] std::string_view className(Oop object) const;
     [[nodiscard]] Oop superclassOf(Oop klass) const;
+    // Install each class layout after its superclass so inherited slots keep their offsets.
+    void setClassLayout(Oop klass, std::span<const std::string_view> ownVariables,
+                        std::optional<IndexingKind> indexing = std::nullopt);
+    [[nodiscard]] std::span<const std::string> instanceVariableNames(Oop klass) const;
+    [[nodiscard]] std::optional<Oop> instantiate(Oop klass, std::optional<std::size_t> indexedSize = std::nullopt);
+
+    using StorageValue = std::variant<Oop, std::uint16_t>;
+    // Offsets are zero-based. Reflective access can include the fixed fields.
+    [[nodiscard]] std::optional<std::size_t> indexedSize(Oop object) const;
+    [[nodiscard]] std::optional<StorageValue> storageAt(Oop object, std::size_t index, bool includeFixed) const;
+    bool storeAt(Oop object, std::size_t index, Oop value, bool includeFixed);
+    // Replaces the first bytes of mutable byte-indexed storage after validating the whole range.
+    bool storeBytes(Oop object, std::span<const std::byte> bytes);
+    bool exchangeIndexedPointers(Oop first, Oop second);
+    [[nodiscard]] bool canStoreFields(Oop object) const;
 
     [[nodiscard]] Oop newBoolean(Oop klass, bool value);
     [[nodiscard]] std::optional<bool> asBoolean(Oop object) const;
@@ -79,6 +97,7 @@ public:
         std::size_t temporaryCount = 0);
     [[nodiscard]] unsigned int primitiveNumber(Oop method) const;
     [[nodiscard]] std::size_t temporaryCount(Oop method) const;
+    [[nodiscard]] bool isCompiledMethod(Oop method) const;
 
     [[nodiscard]] Oop classOf(Oop object) const;
     // Allows classes to refer to each other during bootstrap.
@@ -98,8 +117,21 @@ public:
 
 private:
     friend BootstrapObjects bootstrap(Heap& heap);
+    friend void loadBootstrapClasses(Heap&, std::string_view, std::span<const std::string_view>);
 
-    enum class Format { instance, classObject, compiledMethod, smallInteger, string, boolean, byteWriteBuffer };
+    enum class Format {
+        instance, indexedPointers, byteStorage, wordStorage, classObject,
+        compiledMethod, smallInteger, string, symbol, boolean, byteWriteBuffer
+    };
+
+    struct ClassLayout {
+        IndexingKind indexing = IndexingKind::none;
+        std::vector<std::string> variables;
+    };
+
+    [[nodiscard]] static ClassLayout extendClassLayout(ClassLayout inherited,
+        std::span<const std::string_view> ownVariables, std::optional<IndexingKind> indexing);
+    void installClassLayout(Oop klass, ClassLayout layout);
 
     struct SpecialObjects {
         Oop smallIntegerClass;
@@ -123,17 +155,23 @@ private:
         std::size_t byteCount;
         std::size_t temporaryCount = 0;
         Oop superclass{};
+        std::size_t fixedSlotCount = 0;
     };
 
     using NameTable = std::map<std::string, Oop, std::less<>>;
 
     [[nodiscard]] std::unique_ptr<std::byte[]> allocate(Header metadata) const;
-    [[nodiscard]] std::unique_ptr<std::byte[]> allocateString(Oop klass, std::string_view text) const;
+    [[nodiscard]] std::unique_ptr<std::byte[]> allocateString(Oop klass, std::string_view text,
+                                                             Format format = Format::string) const;
     [[nodiscard]] Oop appendNamedObject(NameTable& names, std::string_view name, std::unique_ptr<std::byte[]> storage);
     [[nodiscard]] std::byte* block(Oop object) const;
     [[nodiscard]] std::byte* block(Oop object, Format expected) const;
     [[nodiscard]] std::byte* fieldBlock(Oop object) const;
     static bool isPointerFieldFormat(Format format) noexcept;
+    static std::size_t numericItemWidth(Format format) noexcept;
+    [[nodiscard]] const ClassLayout& classLayout(Oop klass) const;
+    [[nodiscard]] bool inheritsNamedClass(Oop klass, std::string_view name) const;
+    static std::span<Oop> storagePointers(std::byte* storage, bool includeFixed);
 
     static Header& header(std::byte* storage);
     static std::span<Oop> slots(std::byte* storage);
@@ -144,6 +182,7 @@ private:
     std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
     NameTable namedClasses_;
     NameTable internedSymbols_;
+    std::map<std::size_t, ClassLayout> classLayouts_;
     // Writer payloads grow independently of their fixed heap blocks.
     std::map<std::size_t, std::string> byteBuffers_;
     std::optional<SpecialObjects> specialObjects_;

@@ -1,0 +1,2 @@
+SmallInteger>>hash
+    ^self

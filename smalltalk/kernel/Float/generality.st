@@ -1,0 +1,2 @@
+Float>>generality
+    ^80

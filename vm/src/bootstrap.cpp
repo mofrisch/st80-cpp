@@ -2,6 +2,8 @@
 #include "KernelMethods.hpp"
 #include "bootstrap_compiler.hpp"
 
+#include <string>
+
 namespace st80 {
 
 BootstrapObjects bootstrap(Heap& heap) {
@@ -95,7 +97,14 @@ BootstrapObjects bootstrap(Heap& heap) {
         .printResultOfSelector = heap.internSymbol("printResultOf:"),
     };
     for (const auto source : kernelMethods) {
-        static_cast<void>(loadQualifiedBootstrapMethod(heap, objects, source));
+        declareQualifiedBootstrapMethod(heap, source);
+    }
+    for (const auto source : kernelMethods) {
+        try {
+            static_cast<void>(loadQualifiedBootstrapMethod(heap, objects, source));
+        } catch (const std::runtime_error& error) {
+            throw std::runtime_error(std::string(source.substr(0, source.find('\n'))) + "\n" + error.what());
+        }
     }
 
     return objects;

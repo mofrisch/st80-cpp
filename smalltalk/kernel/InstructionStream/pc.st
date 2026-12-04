@@ -1,0 +1,2 @@
+InstructionStream>>pc
+    ^pc

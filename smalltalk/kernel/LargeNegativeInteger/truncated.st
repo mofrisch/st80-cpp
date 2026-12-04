@@ -1,0 +1,2 @@
+LargeNegativeInteger>>truncated
+    ^self truncateLargeDigits

@@ -1,0 +1,2 @@
+MappedCollection>>size
+    ^map size

@@ -1,0 +1,2 @@
+Behavior>>new
+    ^self basicNew

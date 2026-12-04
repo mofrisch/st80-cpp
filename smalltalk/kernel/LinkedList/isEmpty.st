@@ -1,0 +1,2 @@
+LinkedList>>isEmpty
+    ^firstLink isNil

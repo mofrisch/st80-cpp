@@ -1,0 +1,2 @@
+Character>>asCharacter
+    ^self

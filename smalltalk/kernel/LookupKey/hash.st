@@ -1,0 +1,2 @@
+LookupKey>>hash
+    ^key hash

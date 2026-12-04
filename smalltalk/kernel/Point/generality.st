@@ -1,0 +1,2 @@
+Point>>generality
+    ^90

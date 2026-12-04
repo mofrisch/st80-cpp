@@ -1,0 +1,2 @@
+Fraction>>generality
+    ^60

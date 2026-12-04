@@ -1,0 +1,2 @@
+Stream>>next
+    ^self subclassResponsibility

@@ -1,0 +1,2 @@
+DisplayObject>>offset
+    ^self subclassResponsibility

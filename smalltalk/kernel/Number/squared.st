@@ -1,0 +1,2 @@
+Number>>squared
+    ^self * self

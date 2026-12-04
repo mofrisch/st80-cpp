@@ -61,19 +61,100 @@ bool inOpcodeRange(std::size_t opcode, Opcode start, std::size_t size) {
     return opcode >= first && opcode < first + size;
 }
 
+// Slots shared by InstructionStream and ContextPart, then by each concrete context class.
+enum ContextSlot : std::size_t { senderSlot, pcSlot, stackPointerSlot };
+enum MethodContextSlot : std::size_t { methodSlot = 3, receiverSlot = 5, temporaryStart };
+enum BlockContextSlot : std::size_t { argumentCountSlot = 3, startPcSlot, homeSlot };
+
+struct ActiveFrame {
+    ActiveFrame* sender;
+    Oop method;
+    Oop receiver;
+    std::span<Oop> nativeTemporaries;
+    std::size_t& pc;
+    std::vector<Oop>& stack;
+    Oop block;
+    Oop home;
+    Oop context;
+};
+
+Oop materializeContext(Heap& heap, ActiveFrame& frame) {
+    if (frame.context == Oop{}) {
+        const auto klass = heap.findClass("MethodContext").value();
+        frame.context = heap.instantiate(klass, frame.nativeTemporaries.size()).value();
+        const auto slots = heap.fields(frame.context);
+        std::ranges::copy(frame.nativeTemporaries, slots.begin() + temporaryStart);
+        slots[methodSlot] = frame.method;
+        slots[receiverSlot] = frame.receiver == Oop{} ? heap.nilObject() : frame.receiver;
+    }
+
+    const auto slots = heap.fields(frame.context);
+    slots[senderSlot] = frame.sender ? materializeContext(heap, *frame.sender) : heap.nilObject();
+    slots[pcSlot] = heap.newSmallIntegerFromSize(frame.pc + 1);
+    slots[stackPointerSlot] = heap.newSmallIntegerFromSize(frame.nativeTemporaries.size() + frame.stack.size());
+    return frame.context;
+}
+
+struct NonLocalReturn {
+    Oop home;
+    Oop result;
+};
+
 Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* input,
                   std::ostream* output, Oop method, Oop receiver,
-                  std::span<const Oop> arguments) {
+                  std::span<const Oop> arguments, ActiveFrame* sender = nullptr, Oop block = {}) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
 
     // The temporary frame begins with the arguments, followed by nil-initialized local slots.
-    std::vector<Oop> temporaries(std::max(arguments.size(), heap.temporaryCount(method)), heap.nilObject());
-    std::ranges::copy(arguments, temporaries.begin());
+    const auto tempCount = block == Oop{} ? std::max(arguments.size(), heap.temporaryCount(method)) : 0;
+    std::vector<Oop> temporaries(tempCount, heap.nilObject());
 
     // Each invocation has its own operand stack. The program counter points to the next byte.
     std::vector<Oop> stack;
     std::size_t pc = 0;
+    Oop home;
+    if (block == Oop{}) {
+        std::ranges::copy(arguments, temporaries.begin());
+    } else {
+        const auto slots = heap.fields(block);
+        home = slots[homeSlot];
+        pc = static_cast<std::size_t>(heap.smallIntegerValue(slots[startPcSlot]) - 1);
+        stack.assign(arguments.begin(), arguments.end());
+    }
+    ActiveFrame frame{sender, method, receiver, temporaries, pc, stack, block, home, block};
+    struct ContextExit {
+        Heap* heap;
+        const ActiveFrame& frame;
+
+        ~ContextExit() {
+            if (frame.context != Oop{}) {
+                const auto slots = heap->fields(frame.context);
+                slots[senderSlot] = heap->nilObject();
+                slots[pcSlot] = heap->nilObject();
+            }
+        }
+    } contextExit{allocationHeap, frame};
+
+    const auto temporarySlots = [&]() -> std::span<Oop> {
+        const auto owner = frame.block == Oop{} ? frame.context : frame.home;
+        if (owner == Oop{}) {
+            return temporaries;
+        }
+        return allocationHeap->fields(owner).subspan(temporaryStart);
+    };
+
+    const auto returnFromMethod = [&](Oop value) -> Oop {
+        if (frame.block == Oop{}) {
+            return value;
+        }
+        for (auto enclosing = frame.sender; enclosing != nullptr; enclosing = enclosing->sender) {
+            if (enclosing->block == Oop{} && enclosing->context == frame.home) {
+                throw NonLocalReturn{frame.home, value};
+            }
+        }
+        throw std::runtime_error("Cannot return from a block after its home method has returned");
+    };
 
     const auto readByte = [&](const char* missingOperand) {
         if (pc == code.size()) {
@@ -115,7 +196,7 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             }
             stack.push_back(atIndex(heap.fields(receiver), index, "Field index out of range"));
         } else if (source == VariableSource::temporary) {
-            stack.push_back(atIndex(temporaries, index, "Temporary index out of range"));
+            stack.push_back(atIndex(temporarySlots(), index, "Temporary index out of range"));
         } else if (source == VariableSource::literal) {
             stack.push_back(literal(index));
         } else {
@@ -124,7 +205,7 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
     };
 
     const auto storeIndexed = [&](VariableSource source, std::size_t index, bool pop) {
-        std::span<Oop> slots = temporaries;
+        auto slots = temporarySlots();
         const char* invalidIndex = "Temporary index out of range";
         if (source == VariableSource::field) {
             if (receiver == Oop{}) {
@@ -132,6 +213,9 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             }
             if (allocationHeap == nullptr) {
                 throw std::runtime_error("StoreField requires a mutable heap");
+            }
+            if (!heap.canStoreFields(receiver)) {
+                throw std::runtime_error("StoreField requires a mutable receiver");
             }
             slots = allocationHeap->fields(receiver);
             invalidIndex = "Field index out of range";
@@ -183,6 +267,59 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         stack.pop_back();
     };
 
+    const auto copyBlock = [&](Oop context, std::span<const Oop> args) -> std::optional<Oop> {
+        // The compiler places an unconditional two-byte jump before the block body.
+        if (allocationHeap == nullptr || context != frame.context || args.size() != 1 ||
+            !heap.isSmallInteger(args.front()) || code.size() - pc <= 2) {
+            return std::nullopt;
+        }
+        const auto jump = std::to_integer<unsigned>(code[pc]);
+        if (jump < 0xA4 || jump > 0xA7) {
+            return std::nullopt;
+        }
+        const auto displacement = ((jump - 0xA4) << 8) | std::to_integer<unsigned>(code[pc + 1]);
+        const auto argc = heap.smallIntegerValue(args.front());
+        if (displacement == 0 || displacement >= code.size() - pc - 2 || argc < 0 || argc > 31) {
+            return std::nullopt;
+        }
+        const auto klass = heap.findClass("BlockContext").value();
+        const auto blockContext = allocationHeap->instantiate(klass, 0).value();
+        const auto slots = allocationHeap->fields(blockContext);
+        slots[argumentCountSlot] = args.front();
+        slots[startPcSlot] = allocationHeap->newSmallIntegerFromSize(pc + 3);
+        slots[pcSlot] = slots[startPcSlot];
+        slots[stackPointerSlot] = allocationHeap->newSmallIntegerFromSize(0);
+        slots[homeSlot] = frame.block == Oop{} ? context : frame.home;
+        return blockContext;
+    };
+
+    const auto evaluateBlock = [&](Oop blockContext, std::span<const Oop> args) -> std::optional<Oop> {
+        if (allocationHeap == nullptr || heap.findClass("BlockContext") != heap.classOf(blockContext)) {
+            return std::nullopt;
+        }
+        const auto slots = allocationHeap->fields(blockContext);
+        const auto count = slots[argumentCountSlot];
+        const auto blockHome = slots[homeSlot];
+        const auto start = slots[startPcSlot];
+        if (slots[senderSlot] != heap.nilObject() || !heap.isSmallInteger(count) ||
+            heap.smallIntegerValue(count) != static_cast<std::int64_t>(args.size()) ||
+            !heap.isSmallInteger(start) || blockHome == Oop{} ||
+            heap.findClass("MethodContext") != heap.classOf(blockHome)) {
+            return std::nullopt;
+        }
+        const auto homeFields = heap.fields(blockHome);
+        const auto blockMethod = homeFields[methodSlot];
+        const auto startPc = heap.smallIntegerValue(start);
+        if (!heap.isCompiledMethod(blockMethod) ||
+            startPc < 1 || std::cmp_greater(startPc, heap.bytecodes(blockMethod).size())) {
+            return std::nullopt;
+        }
+        const auto activeSender = materializeContext(*allocationHeap, frame);
+        slots[senderSlot] = activeSender;
+        return executeMethod(heap, allocationHeap, input, output, blockMethod,
+                             homeFields[receiverSlot], args, &frame, blockContext);
+    };
+
     const auto send = [&](std::size_t argumentCount, Oop selector, bool toSuperclass = false,
                           Primitive fastPrimitive = Primitive::none) {
         if (stack.size() <= argumentCount) {
@@ -220,152 +357,181 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             throw std::runtime_error("Message not understood");
         }
         const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
-        const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
-                                         sendArguments, input, output, *target);
+        std::optional<Oop> result;
+        if (primitive == Primitive::blockCopy) {
+            result = copyBlock(sendReceiver, sendArguments);
+        } else if (primitive == Primitive::blockValue) {
+            result = evaluateBlock(sendReceiver, sendArguments);
+        } else if (primitive == Primitive::blockValueWithArguments) {
+            if (sendArguments.size() == 1 && heap.findClass("Array") == heap.classOf(sendArguments.front())) {
+                result = evaluateBlock(sendReceiver, heap.fields(sendArguments.front()));
+            }
+        } else {
+            result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver,
+                                  sendArguments, input, output, *target);
+        }
 
         // The argument view borrows the caller's stack. Run the fallback before shrinking it.
         // Keeping the result in the receiver's slot preserves all older stack entries.
         stack[receiverIndex] = result ? *result
-            : executeMethod(heap, allocationHeap, input, output, *target, sendReceiver, sendArguments);
+            : executeMethod(heap, allocationHeap, input, output, *target, sendReceiver, sendArguments, &frame);
         stack.resize(receiverIndex + 1);
     };
 
-    while (pc < code.size()) {
-        const auto opcode = std::to_integer<std::size_t>(code[pc++]);
-        if (inOpcodeRange(opcode, Opcode::pushField, 16)) {
-            pushIndexed(VariableSource::field, opcode & 0x0F);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::pushTemporary, 16)) {
-            pushIndexed(VariableSource::temporary, opcode & 0x0F);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::pushLiteral, 32)) {
-            pushIndexed(VariableSource::literal, opcode & 0x1F);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::pushLiteralVariable, 32)) {
-            pushIndexed(VariableSource::literalVariable, opcode & 0x1F);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::storeAndPopField, 8)) {
-            storeIndexed(VariableSource::field, opcode & 0x07, true);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::storeAndPopTemporary, 8)) {
-            storeIndexed(VariableSource::temporary, opcode & 0x07, true);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::pushTrue, 7)) {
-            stack.push_back(constant(opcode & 0x07));
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::returnTrue, 3)) {
-            return constant(opcode & 0x03);
-        }
-        if (inOpcodeRange(opcode, Opcode::shortJump, 8)) {
-            jumpForward((opcode & 0x07) + 1, "ShortJump target out of range");
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::jumpIfFalse, 8)) {
-            conditionalJump(false, (opcode & 0x07) + 1);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::longJump, 8)) {
-            const auto low = readByte("LongJump requires a jump offset");
-            // The Blue Book biases the high part of the displacement by four pages.
-            constexpr std::size_t offsetBias = 4 * 256;
-            const auto encodedOffset = ((opcode & 0x07) << 8) | low;
-            if (encodedOffset < offsetBias) {
-                const auto distance = offsetBias - encodedOffset;
-                if (distance > pc) {
-                    throw std::runtime_error("LongJump target out of range");
+    try {
+        while (pc < code.size()) {
+            const auto opcode = std::to_integer<std::size_t>(code[pc++]);
+            if (inOpcodeRange(opcode, Opcode::pushField, 16)) {
+                pushIndexed(VariableSource::field, opcode & 0x0F);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::pushTemporary, 16)) {
+                pushIndexed(VariableSource::temporary, opcode & 0x0F);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::pushLiteral, 32)) {
+                pushIndexed(VariableSource::literal, opcode & 0x1F);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::pushLiteralVariable, 32)) {
+                pushIndexed(VariableSource::literalVariable, opcode & 0x1F);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::storeAndPopField, 8)) {
+                storeIndexed(VariableSource::field, opcode & 0x07, true);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::storeAndPopTemporary, 8)) {
+                storeIndexed(VariableSource::temporary, opcode & 0x07, true);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::pushTrue, 7)) {
+                stack.push_back(constant(opcode & 0x07));
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::returnTrue, 3)) {
+                return returnFromMethod(constant(opcode & 0x03));
+            }
+            if (inOpcodeRange(opcode, Opcode::shortJump, 8)) {
+                jumpForward((opcode & 0x07) + 1, "ShortJump target out of range");
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::jumpIfFalse, 8)) {
+                conditionalJump(false, (opcode & 0x07) + 1);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::longJump, 8)) {
+                const auto low = readByte("LongJump requires a jump offset");
+                // The Blue Book biases the high part of the displacement by four pages.
+                constexpr std::size_t offsetBias = 4 * 256;
+                const auto encodedOffset = ((opcode & 0x07) << 8) | low;
+                if (encodedOffset < offsetBias) {
+                    const auto distance = offsetBias - encodedOffset;
+                    if (distance > pc) {
+                        throw std::runtime_error("LongJump target out of range");
+                    }
+                    pc -= distance;
+                } else {
+                    jumpForward(encodedOffset - offsetBias, "LongJump target out of range");
                 }
-                pc -= distance;
-            } else {
-                jumpForward(encodedOffset - offsetBias, "LongJump target out of range");
+                continue;
             }
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::longJumpIfTrue, 8)) {
-            const auto jumpOnTrue = opcode < std::to_underlying(Opcode::longJumpIfFalse);
-            const auto low = readByte(jumpOnTrue ? "JumpIfTrue requires a jump offset" : "JumpIfFalse requires a jump offset");
-            conditionalJump(jumpOnTrue, ((opcode & 0x03) << 8) | low);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::sendArithmetic, specialSelectors.size())) {
-            const auto& special = specialSelectors[opcode - std::to_underlying(Opcode::sendArithmetic)];
-            send(special.argumentCount, heap.findSymbol(special.spelling).value_or(Oop{}), false, special.primitive);
-            continue;
-        }
-        if (inOpcodeRange(opcode, Opcode::sendUnary, 48)) {
-            send((opcode - std::to_underlying(Opcode::sendUnary)) >> 4, literal(opcode & 0x0F));
-            continue;
+            if (inOpcodeRange(opcode, Opcode::longJumpIfTrue, 8)) {
+                const auto jumpOnTrue = opcode < std::to_underlying(Opcode::longJumpIfFalse);
+                const auto low = readByte(jumpOnTrue ? "JumpIfTrue requires a jump offset" : "JumpIfFalse requires a jump offset");
+                conditionalJump(jumpOnTrue, ((opcode & 0x03) << 8) | low);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::sendArithmetic, specialSelectors.size())) {
+                const auto& special = specialSelectors[opcode - std::to_underlying(Opcode::sendArithmetic)];
+                send(special.argumentCount, heap.findSymbol(special.spelling).value_or(Oop{}), false, special.primitive);
+                continue;
+            }
+            if (inOpcodeRange(opcode, Opcode::sendUnary, 48)) {
+                send((opcode - std::to_underlying(Opcode::sendUnary)) >> 4, literal(opcode & 0x0F));
+                continue;
+            }
+
+            switch (static_cast<Opcode>(opcode)) {
+            case Opcode::pushReceiver:
+                if (receiver == Oop{}) {
+                    throw std::runtime_error("PushReceiver requires a receiver");
+                }
+                stack.push_back(receiver);
+                break;
+            case Opcode::returnReceiver:
+                if (receiver == Oop{}) {
+                    throw std::runtime_error("ReturnReceiver requires a receiver");
+                }
+                return returnFromMethod(receiver);
+            case Opcode::extendedPush: {
+                const auto descriptor = readByte("Extended push requires a descriptor");
+                pushIndexed(static_cast<VariableSource>(descriptor >> 6), descriptor & 0x3F);
+                break;
+            }
+            case Opcode::extendedStore:
+            case Opcode::extendedStoreAndPop: {
+                const auto pop = opcode == std::to_underlying(Opcode::extendedStoreAndPop);
+                const auto descriptor = readByte(pop
+                    ? "Extended store and pop requires a descriptor" : "Extended store requires a descriptor");
+                storeIndexed(static_cast<VariableSource>(descriptor >> 6), descriptor & 0x3F, pop);
+                break;
+            }
+            case Opcode::extendedSend:
+            case Opcode::extendedSuperSend: {
+                const auto descriptor = readByte("Send requires a descriptor");
+                send(descriptor >> 5, literal(descriptor & 0x1F), opcode == std::to_underlying(Opcode::extendedSuperSend));
+                break;
+            }
+            case Opcode::doubleExtendedSend:
+            case Opcode::doubleExtendedSuperSend: {
+                const auto argumentCount = readByte("Send requires an argument count");
+                const auto selectorIndex = readByte("Send requires a selector index");
+                send(argumentCount, literal(selectorIndex), opcode == std::to_underlying(Opcode::doubleExtendedSuperSend));
+                break;
+            }
+            case Opcode::popTop:
+                if (stack.empty()) {
+                    throw std::runtime_error("PopTop requires a value on the stack");
+                }
+                stack.pop_back();
+                break;
+            case Opcode::duplicateTop: {
+                if (stack.empty()) {
+                    throw std::runtime_error("DuplicateTop requires a value on the stack");
+                }
+                const auto top = stack.back();
+                stack.push_back(top);
+                break;
+            }
+            case Opcode::pushActiveContext:
+                if (allocationHeap == nullptr || !heap.findClass("MethodContext")) {
+                    throw std::runtime_error("PushActiveContext requires a bootstrapped mutable heap");
+                }
+                stack.push_back(materializeContext(*allocationHeap, frame));
+                break;
+            case Opcode::returnBlockTop:
+                if (block == Oop{} || stack.empty()) {
+                    throw std::runtime_error("ReturnBlockTop requires a value in an active block");
+                }
+                return stack.back();
+            case Opcode::returnTop:
+                if (stack.empty()) {
+                    throw std::runtime_error("ReturnTop requires a value on the stack");
+                }
+                return returnFromMethod(stack.back());
+            default:
+                throw std::runtime_error("Unknown opcode");
+            }
         }
 
-        switch (static_cast<Opcode>(opcode)) {
-        case Opcode::pushReceiver:
-            if (receiver == Oop{}) {
-                throw std::runtime_error("PushReceiver requires a receiver");
-            }
-            stack.push_back(receiver);
-            break;
-        case Opcode::returnReceiver:
-            if (receiver == Oop{}) {
-                throw std::runtime_error("ReturnReceiver requires a receiver");
-            }
-            return receiver;
-        case Opcode::extendedPush: {
-            const auto descriptor = readByte("Extended push requires a descriptor");
-            pushIndexed(static_cast<VariableSource>(descriptor >> 6), descriptor & 0x3F);
-            break;
+        throw std::runtime_error("Method ended without ReturnTop");
+    } catch (const NonLocalReturn& returned) {
+        if (block == Oop{} && frame.context == returned.home) {
+            return returned.result;
         }
-        case Opcode::extendedStore:
-        case Opcode::extendedStoreAndPop: {
-            const auto pop = opcode == std::to_underlying(Opcode::extendedStoreAndPop);
-            const auto descriptor = readByte(pop
-                ? "Extended store and pop requires a descriptor" : "Extended store requires a descriptor");
-            storeIndexed(static_cast<VariableSource>(descriptor >> 6), descriptor & 0x3F, pop);
-            break;
-        }
-        case Opcode::extendedSend:
-        case Opcode::extendedSuperSend: {
-            const auto descriptor = readByte("Send requires a descriptor");
-            send(descriptor >> 5, literal(descriptor & 0x1F), opcode == std::to_underlying(Opcode::extendedSuperSend));
-            break;
-        }
-        case Opcode::doubleExtendedSend:
-        case Opcode::doubleExtendedSuperSend: {
-            const auto argumentCount = readByte("Send requires an argument count");
-            const auto selectorIndex = readByte("Send requires a selector index");
-            send(argumentCount, literal(selectorIndex), opcode == std::to_underlying(Opcode::doubleExtendedSuperSend));
-            break;
-        }
-        case Opcode::popTop:
-            if (stack.empty()) {
-                throw std::runtime_error("PopTop requires a value on the stack");
-            }
-            stack.pop_back();
-            break;
-        case Opcode::duplicateTop: {
-            if (stack.empty()) {
-                throw std::runtime_error("DuplicateTop requires a value on the stack");
-            }
-            const auto top = stack.back();
-            stack.push_back(top);
-            break;
-        }
-        case Opcode::returnTop:
-            if (stack.empty()) {
-                throw std::runtime_error("ReturnTop requires a value on the stack");
-            }
-            return stack.back();
-        default:
-            throw std::runtime_error("Unknown opcode");
-        }
+        throw;
     }
-
-    throw std::runtime_error("Method ended without ReturnTop");
 }
 
 } // namespace

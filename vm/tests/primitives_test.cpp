@@ -1037,12 +1037,47 @@ void rejectsByteWriteBufferPrimitivesOnReadOnlyHeap() {
     }, "ByteWriteBuffer contents requires a mutable heap");
 }
 
+void declinesInvalidCompiledMethodAndClassQueries() {
+    using st80::Primitive;
+    st80::Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto zero = heap.newSmallIntegerFromSize(0);
+    const auto two = heap.newSmallIntegerFromSize(2);
+    const auto method = heap.newCompiledMethod({}, std::array{objects.nilObject}, std::array{std::byte{0x7B}});
+    const auto reject = [&](Primitive primitive, st80::Oop receiver,
+                            std::initializer_list<st80::Oop> arguments, bool mutableHeap = true) {
+        if (st80::tryPrimitive(heap, mutableHeap ? &heap : nullptr, primitive, receiver, arguments)) {
+            throw std::runtime_error("Invalid reflective invocation must fall back");
+        }
+    };
+    reject(Primitive::objectError, objects.nilObject, {});
+    reject(Primitive::objectError, objects.nilObject, {zero});
+    reject(Primitive::behaviorCanUnderstand, objects.objectClass, {});
+    reject(Primitive::behaviorCanUnderstand, objects.nilObject, {objects.classSelector});
+    reject(Primitive::behaviorInstSize, objects.objectClass, {zero});
+    reject(Primitive::behaviorInstSize, objects.objectClass, {}, false);
+    reject(Primitive::behaviorInstSize, objects.nilObject, {});
+    reject(Primitive::metaclassSoleInstance, objects.classClass, {zero});
+    reject(Primitive::metaclassSoleInstance, objects.nilObject, {});
+    reject(Primitive::metaclassSoleInstance, objects.classClass, {});
+    reject(Primitive::compiledMethodNumLiterals, method, {zero});
+    reject(Primitive::compiledMethodNumLiterals, method, {}, false);
+    reject(Primitive::compiledMethodPrimitive, objects.nilObject, {});
+    reject(Primitive::compiledMethodLiteralAt, method, {});
+    reject(Primitive::compiledMethodLiteralAt, objects.nilObject, {two});
+    reject(Primitive::compiledMethodLiteralAt, method, {zero});
+    reject(Primitive::compiledMethodLiteralAt, method, {two});
+    reject(Primitive::compiledMethodBytecodeAt, method, {two});
+    reject(Primitive::compiledMethodBytecodeAt, method, {heap.newSmallIntegerFromSize(1)}, false);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     using st80::test::TestCase;
     constexpr std::array cases{
         TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
+        TestCase{"declinesInvalidCompiledMethodAndClassQueries", declinesInvalidCompiledMethodAndClassQueries},
         TestCase{"rejectsInvalidClassReflectionInvocations", rejectsInvalidClassReflectionInvocations},
         TestCase{"internsOrdinaryClassNamesAsSymbols", internsOrdinaryClassNamesAsSymbols},
         TestCase{"readsPointerFieldsByOneBasedIndex", readsPointerFieldsByOneBasedIndex},

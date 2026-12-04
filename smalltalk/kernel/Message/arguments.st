@@ -1,0 +1,2 @@
+Message>>arguments
+    ^args

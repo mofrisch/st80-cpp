@@ -1,0 +1,2 @@
+Integer>>floor
+    ^self

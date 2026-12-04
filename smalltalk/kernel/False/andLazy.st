@@ -1,0 +1,2 @@
+False>>and: aBlock
+    ^false

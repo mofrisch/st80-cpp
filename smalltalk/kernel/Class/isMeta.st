@@ -1,0 +1,2 @@
+Class>>isMeta
+    ^false

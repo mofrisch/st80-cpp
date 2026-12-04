@@ -1,0 +1,2 @@
+Text>>asString
+    ^string

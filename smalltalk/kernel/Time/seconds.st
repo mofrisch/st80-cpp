@@ -1,0 +1,2 @@
+Time>>seconds
+    ^seconds

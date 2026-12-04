@@ -1,0 +1,2 @@
+OpaqueForm>>computeBoundingBox
+    ^figure boundingBox

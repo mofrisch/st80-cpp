@@ -1,0 +1,2 @@
+Object>>species
+    ^self class

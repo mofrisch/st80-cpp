@@ -1,0 +1,2 @@
+ReadStream>>next
+    ^self readNext

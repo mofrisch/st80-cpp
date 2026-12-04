@@ -86,6 +86,9 @@ void loadBootstrapClasses(Heap& heap, std::string_view source,
 [[nodiscard]] Oop loadQualifiedBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                std::string_view source);
 
+// Registers the selector before compiling the kernel, where methods may refer to later definitions.
+void declareQualifiedBootstrapMethod(Heap& heap, std::string_view source);
+
 // Compiles literals, parenthesized expressions, yourself, binary sends and inlined ifTrue:.
 // Throws BootstrapSourceError if the source cannot be compiled.
 [[nodiscard]] Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,

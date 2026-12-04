@@ -1,0 +1,2 @@
+Stream>>atEnd
+    ^self subclassResponsibility

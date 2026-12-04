@@ -306,6 +306,41 @@ void rejectsInvalidEntryBytecode() {
     expectFailure(heap, std::array{literalAt(0)}, "Method ended without ReturnTop", literals);
 }
 
+void rejectsMalformedContextBytecodes() {
+    Heap heap;
+    constexpr auto pushContext = static_cast<std::byte>(Opcode::pushActiveContext);
+    constexpr auto blockReturn = static_cast<std::byte>(Opcode::returnBlockTop);
+    constexpr auto unavailable = "PushActiveContext requires a bootstrapped mutable heap";
+    expectFailure(heap, std::array{pushContext, returnTop}, unavailable);
+    expectFailure(heap, std::array{blockReturn}, "ReturnBlockTop requires a value in an active block");
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = heap.newCompiledMethod({}, {}, std::array{pushContext, returnTop});
+    expectExecutionFailure(std::as_const(heap), caller, unavailable);
+
+    const auto blockCopy = heap.findSymbol("blockCopy:").value();
+    const auto defaultCount = heap.newSmallIntegerFromSize(0);
+    constexpr auto primitiveFailed = "Primitive failed";
+    const auto expectBadCopy = [&](std::byte jump, std::byte displacement, Oop count) {
+        const std::array code{pushContext, literalAt(1), sendOneAt(0), jump, displacement, blockReturn, returnTop};
+        expectFailure(heap, code, primitiveFailed, std::array{blockCopy, count});
+    };
+    expectBadCopy(std::byte{0xA3}, std::byte{0x01}, defaultCount);
+    expectBadCopy(std::byte{0xA8}, std::byte{0x01}, defaultCount);
+    expectBadCopy(std::byte{0xA4}, std::byte{0x00}, defaultCount);
+    expectBadCopy(std::byte{0xA4}, std::byte{0x02}, defaultCount);
+    expectBadCopy(std::byte{0xA4}, std::byte{0x01}, objects.nilObject);
+    expectBadCopy(std::byte{0xA4}, std::byte{0x01}, heap.newSmallInteger(objects.smallIntegerClass, -1));
+    expectBadCopy(std::byte{0xA4}, std::byte{0x01}, heap.newSmallIntegerFromSize(32));
+
+    const std::array validCopy{pushContext, literalAt(1), sendOneAt(0),
+        std::byte{0xA4}, std::byte{0x01}, blockReturn, returnTop};
+    const auto block = st80::executeMethod(heap, heap.newCompiledMethod({}, std::array{blockCopy, defaultCount}, validCopy));
+    const auto value = heap.findSymbol("value").value();
+    const auto invoke = heap.newCompiledMethod({}, std::array{block, value}, sendUnaryAndReturn);
+    expectExecutionFailure(heap, invoke, "ReturnBlockTop requires a value in an active block");
+    expectExecutionFailure(std::as_const(heap), invoke, primitiveFailed);
+}
+
 void initializesTemporariesToNilAndPopsStoredValue() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -841,6 +876,7 @@ int main(int argc, char* argv[]) {
         TestCase{"jumpsForwardWithCompactAndTrueJumps", jumpsForwardWithCompactAndTrueJumps},
         TestCase{"rejectsInvalidLongJumps", rejectsInvalidLongJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
+        TestCase{"rejectsMalformedContextBytecodes", rejectsMalformedContextBytecodes},
         TestCase{"initializesTemporariesToNilAndPopsStoredValue", initializesTemporariesToNilAndPopsStoredValue},
         TestCase{"rejectsInvalidTemporaryStores", rejectsInvalidTemporaryStores},
         TestCase{"storesExtendedTemporaryWithoutPopping", storesExtendedTemporaryWithoutPopping},

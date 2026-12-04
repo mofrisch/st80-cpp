@@ -1,0 +1,2 @@
+Set>>size
+    ^tally

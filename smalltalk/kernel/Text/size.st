@@ -1,0 +1,2 @@
+Text>>size
+    ^string size

@@ -1,0 +1,2 @@
+True>>ifFalse: aBlock
+    ^nil

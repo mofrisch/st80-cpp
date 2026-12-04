@@ -1,0 +1,2 @@
+Text>>asText
+    ^self

@@ -1,0 +1,2 @@
+PositionableStream>>position
+    ^position

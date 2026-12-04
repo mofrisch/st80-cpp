@@ -1,0 +1,2 @@
+Object>>at: index
+    ^self basicAt: index

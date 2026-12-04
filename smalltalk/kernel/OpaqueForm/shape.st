@@ -1,0 +1,2 @@
+OpaqueForm>>shape
+    ^shape

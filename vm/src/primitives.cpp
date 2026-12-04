@@ -2,9 +2,13 @@
 #include "bootstrap_compiler.hpp"
 #include "interpreter.hpp"
 
+#include <array>
+#include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <istream>
 #include <limits>
+#include <mutex>
 #include <ostream>
 #include <stdexcept>
 #include <utility>
@@ -12,12 +16,80 @@
 namespace st80 {
 namespace {
 
+using namespace std::chrono;
+
+constexpr auto unixEpochOffset = duration_cast<seconds>(sys_days{1970y / January / 1} -
+                                                        sys_days{1901y / January / 1}).count();
+const auto millisecondClockStart = steady_clock::now();
+
+std::array<std::byte, 4> clockBytes(Primitive primitive) {
+    const auto ticks = primitive == Primitive::secondsClock
+        ? duration_cast<seconds>(system_clock::now().time_since_epoch()).count() + unixEpochOffset
+        : duration_cast<milliseconds>(steady_clock::now() - millisecondClockStart).count();
+    const auto counter = static_cast<std::uint32_t>(ticks);
+    // Both Blue Book counters expose the least significant byte first.
+    return {
+        static_cast<std::byte>(counter & 0xFF),
+        static_cast<std::byte>((counter >> 8) & 0xFF),
+        static_cast<std::byte>((counter >> 16) & 0xFF),
+        static_cast<std::byte>(counter >> 24),
+    };
+}
+
+std::optional<std::int64_t> localClockOffset(std::uint32_t secondClock) {
+    const auto unixSeconds = static_cast<std::int64_t>(secondClock) - unixEpochOffset;
+    if (!std::in_range<std::time_t>(unixSeconds)) {
+        return std::nullopt;
+    }
+    const auto utcTime = static_cast<std::time_t>(unixSeconds);
+    // Copy the host conversion while holding the lock for localtime's shared storage.
+    static std::mutex calendarMutex;
+    const std::lock_guard lock(calendarMutex);
+    const auto* local = std::localtime(&utcTime);
+    if (local == nullptr) {
+        return std::nullopt;
+    }
+    const auto localDay = sys_days{year{local->tm_year + 1900} /
+                                   month{static_cast<unsigned>(local->tm_mon + 1)} /
+                                   day{static_cast<unsigned>(local->tm_mday)}};
+    const auto localHour = hours{local->tm_hour} + minutes{local->tm_min} + seconds{local->tm_sec};
+    return ((localDay.time_since_epoch() + localHour) - seconds{unixSeconds}).count();
+}
+
 unsigned char checkedByte(const Heap& heap, Oop argument) {
     const auto byte = heap.smallIntegerValue(argument);
     if (byte < 0 || byte > 255) {
         throw std::out_of_range("nextPutByte: requires a byte from 0 to 255");
     }
     return static_cast<unsigned char>(byte);
+}
+
+std::optional<std::size_t> storageIndex(const Heap& heap, Oop argument) {
+    if (!heap.isSmallInteger(argument)) {
+        return std::nullopt;
+    }
+    const auto index = heap.smallIntegerValue(argument);
+    if (index < 1 || !std::in_range<std::size_t>(index - 1)) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(index - 1);
+}
+
+std::optional<std::int64_t> shiftedSmallInteger(std::int64_t value, std::int64_t offset) {
+    if (offset < 0) {
+        // A right shift extends the sign even when the offset is wider than the value.
+        const auto shift = offset <= -63 ? 63u : static_cast<unsigned>(-offset);
+        return value >> shift;
+    }
+    if (value == 0) {
+        return 0;
+    }
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    if (offset >= 64 || value < (minimum >> offset) || value > (maximum >> offset)) {
+        return std::nullopt;
+    }
+    return static_cast<std::int64_t>(static_cast<std::uint64_t>(value) << offset);
 }
 
 } // namespace
@@ -43,17 +115,152 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             return heap.classOf(receiver);
         }
         return std::nullopt;
-    case Primitive::objectInstVarAt: {
-        if (arguments.size() != 1 || !heap.hasPointerFields(receiver) || !heap.isSmallInteger(arguments.front())) {
+    case Primitive::objectError:
+        if (arguments.size() == 1 && heap.isString(arguments.front())) {
+            throw std::runtime_error(std::string(heap.stringValue(arguments.front())));
+        }
+        return std::nullopt;
+    case Primitive::behaviorCanUnderstand:
+        if (arguments.size() == 1 && heap.isClass(receiver)) {
+            return heap.booleanObject(heap.lookupMethod(receiver, arguments.front()).has_value());
+        }
+        return std::nullopt;
+    case Primitive::behaviorInstSize:
+        if (arguments.empty() && allocationHeap != nullptr && heap.isClass(receiver)) {
+            return allocationHeap->newSmallIntegerFromSize(heap.instanceVariableNames(receiver).size());
+        }
+        return std::nullopt;
+    case Primitive::metaclassSoleInstance: {
+        if (!arguments.empty() || !heap.isClass(receiver) || heap.findClass("Metaclass") != heap.classOf(receiver)) {
             return std::nullopt;
         }
-        const auto index = heap.smallIntegerValue(arguments.front());
-        const auto fields = heap.fields(receiver);
-        if (index < 1 || std::cmp_greater(index, fields.size())) {
-            return std::nullopt;
-        }
-        return fields[static_cast<std::size_t>(index - 1)];
+        const auto name = heap.className(receiver);
+        constexpr std::string_view suffix = " class";
+        const auto klass = name.ends_with(suffix) ? heap.findClass(name.substr(0, name.size() - suffix.size()))
+                                                 : std::nullopt;
+        return klass.value_or(heap.nilObject());
     }
+    case Primitive::compiledMethodNumLiterals:
+    case Primitive::compiledMethodPrimitive:
+    case Primitive::compiledMethodBytecodeSize: {
+        if (!arguments.empty() || allocationHeap == nullptr || !heap.isCompiledMethod(receiver)) {
+            return std::nullopt;
+        }
+        if (primitive == Primitive::compiledMethodNumLiterals) {
+            return allocationHeap->newSmallIntegerFromSize(heap.literals(receiver).size());
+        }
+        if (primitive == Primitive::compiledMethodPrimitive) {
+            return allocationHeap->newSmallIntegerFromSize(heap.primitiveNumber(receiver));
+        }
+        return allocationHeap->newSmallIntegerFromSize(heap.bytecodes(receiver).size());
+    }
+    case Primitive::compiledMethodLiteralAt:
+    case Primitive::compiledMethodBytecodeAt: {
+        if (arguments.size() != 1 || !heap.isCompiledMethod(receiver)) {
+            return std::nullopt;
+        }
+        const auto index = storageIndex(heap, arguments.front());
+        if (!index) {
+            return std::nullopt;
+        }
+        if (primitive == Primitive::compiledMethodLiteralAt) {
+            const auto literals = heap.literals(receiver);
+            return *index < literals.size() ? std::optional{literals[*index]} : std::nullopt;
+        }
+        const auto bytecodes = heap.bytecodes(receiver);
+        if (allocationHeap == nullptr || *index >= bytecodes.size()) {
+            return std::nullopt;
+        }
+        return allocationHeap->newSmallIntegerFromSize(std::to_integer<unsigned>(bytecodes[*index]));
+    }
+    case Primitive::characterValue: {
+        if (arguments.size() != 1 || heap.findClass("Character") != receiver ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        const auto value = heap.smallIntegerValue(arguments.front());
+        if (value < 0 || value > 255) {
+            return std::nullopt;
+        }
+        return heap.characterObject(static_cast<unsigned char>(value));
+    }
+    case Primitive::secondsClock:
+    case Primitive::millisecondsClock:
+        if (arguments.size() != 1 || allocationHeap == nullptr ||
+            !allocationHeap->storeBytes(arguments.front(), clockBytes(primitive))) {
+            return std::nullopt;
+        }
+        return receiver;
+    case Primitive::localClockOffset: {
+        if (arguments.size() != 1 || allocationHeap == nullptr || !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        const auto instant = heap.smallIntegerValue(arguments.front());
+        if (!std::in_range<std::uint32_t>(instant)) {
+            return std::nullopt;
+        }
+        const auto offset = localClockOffset(static_cast<std::uint32_t>(instant));
+        if (!offset) {
+            return std::nullopt;
+        }
+        return allocationHeap->newSmallInteger(heap.classOf(arguments.front()), *offset);
+    }
+    case Primitive::basicAt:
+    case Primitive::objectInstVarAt: {
+        if (arguments.size() != 1) {
+            return std::nullopt;
+        }
+        const auto index = storageIndex(heap, arguments.front());
+        if (!index) {
+            return std::nullopt;
+        }
+        const auto slot = heap.storageAt(receiver, *index, primitive == Primitive::objectInstVarAt);
+        if (!slot) {
+            return std::nullopt;
+        }
+        if (const auto* pointer = std::get_if<Oop>(&*slot)) {
+            return *pointer;
+        }
+        if (allocationHeap == nullptr) {
+            return std::nullopt;
+        }
+        return allocationHeap->newSmallIntegerFromSize(std::get<std::uint16_t>(*slot));
+    }
+    case Primitive::basicAtPut:
+    case Primitive::objectInstVarAtPut: {
+        if (arguments.size() != 2 || allocationHeap == nullptr) {
+            return std::nullopt;
+        }
+        const auto index = storageIndex(heap, arguments.front());
+        if (!index || !allocationHeap->storeAt(receiver, *index, arguments[1],
+                                              primitive == Primitive::objectInstVarAtPut)) {
+            return std::nullopt;
+        }
+        return arguments[1];
+    }
+    case Primitive::basicNew:
+    case Primitive::basicNewWithSize: {
+        if (allocationHeap == nullptr) {
+            return std::nullopt;
+        }
+        if (primitive == Primitive::basicNew) {
+            return arguments.empty() ? allocationHeap->instantiate(receiver, std::nullopt) : std::nullopt;
+        }
+        if (arguments.size() != 1 || !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        const auto count = heap.smallIntegerValue(arguments.front());
+        if (!std::in_range<std::size_t>(count)) {
+            return std::nullopt;
+        }
+        return allocationHeap->instantiate(receiver, static_cast<std::size_t>(count));
+    }
+    case Primitive::become:
+        if (arguments.size() == 1 && allocationHeap != nullptr &&
+            allocationHeap->exchangeIndexedPointers(receiver, arguments.front())) {
+            return receiver;
+        }
+        return std::nullopt;
     case Primitive::className:
     case Primitive::classSuperclass: {
         if (!arguments.empty() || !heap.isClass(receiver)) {
@@ -144,6 +351,39 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
         return allocationHeap->newSmallInteger(heap.classOf(receiver), left * right);
     }
+    case Primitive::smallIntegerBitAnd:
+    case Primitive::smallIntegerBitOr:
+    case Primitive::smallIntegerBitXor:
+    case Primitive::smallIntegerBitShift: {
+        if (arguments.size() != 1 || !heap.isSmallInteger(receiver) ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("SmallInteger bit operation requires a mutable heap");
+        }
+        const auto left = heap.smallIntegerValue(receiver);
+        const auto right = heap.smallIntegerValue(arguments.front());
+        std::optional<std::int64_t> value;
+        switch (primitive) {
+        case Primitive::smallIntegerBitAnd:
+            value = left & right;
+            break;
+        case Primitive::smallIntegerBitOr:
+            value = left | right;
+            break;
+        case Primitive::smallIntegerBitXor:
+            value = left ^ right;
+            break;
+        default:
+            value = shiftedSmallInteger(left, right);
+            break;
+        }
+        if (!value) {
+            return std::nullopt;
+        }
+        return allocationHeap->newSmallInteger(heap.classOf(receiver), *value);
+    }
     case Primitive::smallIntegerModulo:
     case Primitive::smallIntegerFloorDivide:
     case Primitive::smallIntegerQuotient: {
@@ -185,14 +425,20 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
         return allocationHeap->newSmallInteger(heap.classOf(receiver), value);
     }
-    case Primitive::size:
-        if (!arguments.empty() || !heap.isString(receiver)) {
+    case Primitive::size: {
+        if (!arguments.empty()) {
+            return std::nullopt;
+        }
+        const auto size = heap.indexedSize(receiver);
+        if (!size) {
             return std::nullopt;
         }
         if (allocationHeap == nullptr) {
-            throw std::runtime_error("String size requires a mutable heap");
+            throw std::runtime_error(heap.isString(receiver) ? "String size requires a mutable heap"
+                                                            : "Indexed size requires a mutable heap");
         }
-        return allocationHeap->newSmallIntegerFromSize(heap.stringValue(receiver).size());
+        return allocationHeap->newSmallIntegerFromSize(*size);
+    }
     case Primitive::nextByte: {
         if (!arguments.empty()) {
             return std::nullopt;
@@ -237,6 +483,18 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             return heap.characterObject(byte);
         }
         return allocationHeap->newSmallInteger(heap.classOf(arguments.front()), byte);
+    }
+    case Primitive::stringAtPut: {
+        if (allocationHeap == nullptr || arguments.size() != 2 || !heap.isString(receiver) ||
+            !heap.hasPointerFields(arguments[1]) || heap.findClass("Character") != heap.classOf(arguments[1])) {
+            return std::nullopt;
+        }
+        const auto index = storageIndex(heap, arguments.front());
+        const auto character = heap.fields(arguments[1]);
+        if (!index || character.empty() || !allocationHeap->storeAt(receiver, *index, character.front(), false)) {
+            return std::nullopt;
+        }
+        return arguments[1];
     }
     case Primitive::byteWriteBufferNextPutByte: {
         if (arguments.size() != 1 || !heap.isByteWriteBuffer(receiver) ||

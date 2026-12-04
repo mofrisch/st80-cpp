@@ -1,0 +1,2 @@
+LargeNegativeInteger>>negative
+    ^true

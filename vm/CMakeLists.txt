@@ -10,35 +10,15 @@ set(kernel_hierarchy_path "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/Class
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kernel_hierarchy_path}")
 file(READ "${kernel_hierarchy_path}" kernel_hierarchy)
 
-function(collect_kernel_methods class)
-    set(method_sources "")
-    foreach(method IN LISTS ARGN)
-        set(method_path "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/${class}/${method}.st")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${method_path}")
-        file(READ "${method_path}" method_source)
-        string(APPEND method_sources "    R\"smalltalk(${method_source})smalltalk\",\n")
-    endforeach()
-    set(kernel_methods "${kernel_methods}${method_sources}" PARENT_SCOPE)
-endfunction()
-
 set(kernel_methods "")
-collect_kernel_methods(Object yourself identical equal notEqual class isMemberOf isKindOf isNil notNil instVarAt)
-collect_kernel_methods(Behavior superclass inheritsFrom)
-collect_kernel_methods(ClassDescription name printString)
-collect_kernel_methods(Magnitude greaterThan lessThanOrEqual greaterThanOrEqual)
-collect_kernel_methods(SmallInteger
-    add subtract multiply lessThan greaterThan
-    equal modulo floorDivide quotient printDigitOn printOn printNegativeOn printString)
-collect_kernel_methods(True printString not conjunction disjunction)
-collect_kernel_methods(False printString not conjunction disjunction)
-collect_kernel_methods(UndefinedObject printString isNil notNil)
-collect_kernel_methods(String size at byteAt evaluate asString printString printOn)
-collect_kernel_methods(Symbol asString printString)
-collect_kernel_methods(Character asciiValue printString)
-collect_kernel_methods(WriteStream writeString nextPutQuotedByte)
-collect_kernel_methods(TerminalInput nextByte)
-collect_kernel_methods(TerminalOutput nextPutByte)
-collect_kernel_methods(ByteWriteBuffer new nextPutByte contents)
+file(GLOB_RECURSE kernel_method_paths CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../smalltalk/kernel/*.st")
+list(REMOVE_ITEM kernel_method_paths "${kernel_hierarchy_path}")
+foreach(method_path IN LISTS kernel_method_paths)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${method_path}")
+    file(READ "${method_path}" method_source)
+    string(APPEND kernel_methods "    R\"smalltalk(${method_source})smalltalk\",\n")
+endforeach()
 configure_file(cmake/KernelMethods.hpp.in generated/KernelMethods.hpp @ONLY)
 
 # Build the VM once so the executable and tests link against the same implementation.
@@ -61,7 +41,9 @@ include(CTest)
 if(BUILD_TESTING)
     set(vm_test_registrations
         "include([==[${CMAKE_CURRENT_SOURCE_DIR}/cmake/DiscoverVmTests.cmake]==])\n")
-    foreach(suite IN ITEMS heap interpreter bootstrap bootstrap_compiler primitives)
+    foreach(suite IN ITEMS
+        heap interpreter bootstrap bootstrap_compiler primitives
+        geometry_kernel storage_kernel numeric_kernel library_kernel)
         set(target st80_${suite}_test)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}_test.cpp")
         add_executable(${target} "${source}")

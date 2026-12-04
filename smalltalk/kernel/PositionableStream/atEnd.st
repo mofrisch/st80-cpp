@@ -1,0 +1,2 @@
+PositionableStream>>atEnd
+    ^position >= readLimit

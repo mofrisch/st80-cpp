@@ -1,0 +1,2 @@
+Character>>hash
+    ^self asciiValue

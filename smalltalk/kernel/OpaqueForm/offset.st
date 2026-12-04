@@ -1,0 +1,2 @@
+OpaqueForm>>offset
+    ^figure offset

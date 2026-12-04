@@ -1,0 +1,2 @@
+SmallInteger>>generality
+    ^20

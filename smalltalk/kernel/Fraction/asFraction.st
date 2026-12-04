@@ -1,0 +1,2 @@
+Fraction>>asFraction
+    ^self

@@ -1,0 +1,2 @@
+Metaclass>>isMeta
+    ^true

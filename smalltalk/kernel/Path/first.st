@@ -1,0 +1,2 @@
+Path>>first
+    ^collectionOfPoints first

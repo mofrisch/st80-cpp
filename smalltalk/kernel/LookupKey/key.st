@@ -1,0 +1,2 @@
+LookupKey>>key
+    ^key

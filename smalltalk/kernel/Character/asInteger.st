@@ -1,0 +1,2 @@
+Character>>asInteger
+    ^self asciiValue

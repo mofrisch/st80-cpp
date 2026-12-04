@@ -1,0 +1,2 @@
+Object>>size
+    ^self basicSize

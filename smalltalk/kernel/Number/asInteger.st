@@ -1,0 +1,2 @@
+Number>>asInteger
+    ^self truncated
