@@ -6,7 +6,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(CMAKE_CXX_EXTENSIONS NO)
 
 # Build the VM once so the executable and tests link against the same implementation.
-add_library(st80_vm src/bootstrap.cpp src/bootstrap_compiler.cpp src/heap.cpp src/interpreter.cpp)
+add_library(st80_vm
+    src/bootstrap.cpp
+    src/bootstrap_compiler.cpp
+    src/heap.cpp
+    src/interpreter.cpp
+    src/primitives.cpp
+)
 target_include_directories(st80_vm PUBLIC src)
 
 add_executable(st80 src/main.cpp)
@@ -56,16 +62,27 @@ if(BUILD_TESTING)
         dispatchesOnCurrentReceiverClass
         rejectsInvalidSends
         yourselfReturnsEachReceiver
-        bootstrapsSmallIntegerYourself
-        compilesSmallIntegerYourself
-        compilesBootstrapIntegerLiteral
-        rejectsInvalidBootstrapExpressions
         valueReturnsEachReceiversFirstField
         rejectsInvalidFieldAccess
         passesArgumentToBytecode
         replacesSendOperandsWithResult
-        returnsClassFromPrimitive
         fallsBackForUnknownPrimitive
         preservesArgumentForPrimitiveFallback
+    )
+
+    add_vm_test_suite(bootstrap
+        bootstrapsSmallIntegerYourself
+    )
+
+    add_vm_test_suite(bootstrap_compiler
+        compilesSmallIntegerYourself
+        compilesBootstrapIntegerLiteral
+        compilesSmallIntegerAddition
+        rejectsInvalidBootstrapExpressions
+    )
+
+    add_vm_test_suite(primitives
+        returnsClassFromPrimitive
+        rejectsSmallIntegerAdditionOverflow
     )
 endif()

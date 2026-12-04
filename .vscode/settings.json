@@ -1,3 +1,4 @@
 {
-    "cmake.sourceDirectory": "/Users/mo/Development/st80-cpp/vm"
+    "cmake.sourceDirectory": "/Users/mo/Development/st80-cpp/vm",
+    "cmake.ctest.testSuiteDelimiter": "\\."
 }

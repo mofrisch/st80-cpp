@@ -6,7 +6,7 @@
 
 namespace st80 {
 
-// Compiles a decimal SmallInteger literal, optionally followed by the unary message yourself.
+// Compiles a decimal SmallInteger literal, a send of yourself, or a sum of two literals.
 [[nodiscard]] Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                              std::string_view source);
 

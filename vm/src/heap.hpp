@@ -35,6 +35,7 @@ public:
     [[nodiscard]] Oop newInstance(Oop klass, std::size_t fieldCount);
 
     [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
+    [[nodiscard]] bool isSmallInteger(Oop object) const;
     [[nodiscard]] std::int64_t smallIntegerValue(Oop object) const;
 
     // Copies the payload into the heap. Primitive number 0 denotes a bytecode-only method.

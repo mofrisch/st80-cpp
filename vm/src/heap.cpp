@@ -21,6 +21,10 @@ Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
     return Oop(objects_.size());
 }
 
+bool Heap::isSmallInteger(Oop object) const {
+    return object != Oop{} && header(block(object)).format == Format::smallInteger;
+}
+
 std::int64_t Heap::smallIntegerValue(Oop object) const {
     const auto payload = bytePayload(block(object, Format::smallInteger));
     std::int64_t value{};

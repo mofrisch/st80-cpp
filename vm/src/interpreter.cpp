@@ -1,4 +1,5 @@
 #include "interpreter.hpp"
+#include "primitives.hpp"
 
 #include <stdexcept>
 #include <vector>
@@ -6,18 +7,8 @@
 namespace st80 {
 namespace {
 
-constexpr unsigned int classPrimitive = 111;
-
-// An empty optional requests bytecode fallback. An engaged optional can hold an empty Oop.
-std::optional<Oop> tryPrimitive(const Heap& heap, unsigned int number, Oop receiver,
-                               std::span<const Oop> arguments) {
-    if (number == classPrimitive && arguments.empty()) {
-        return heap.classOf(receiver);
-    }
-    return std::nullopt;
-}
-
-Oop executeMethod(const Heap& heap, Oop method, Oop receiver, std::span<const Oop> arguments) {
+Oop executeMethod(const Heap& heap, Heap* allocationHeap, Oop method, Oop receiver,
+                  std::span<const Oop> arguments) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
 
@@ -81,13 +72,13 @@ Oop executeMethod(const Heap& heap, Oop method, Oop receiver, std::span<const Oo
                 throw std::runtime_error("Message not understood");
             }
             const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
-            const auto result = tryPrimitive(heap, heap.primitiveNumber(*target), sendReceiver,
-                                             sendArguments);
+            const auto primitive = static_cast<Primitive>(heap.primitiveNumber(*target));
+            const auto result = tryPrimitive(heap, allocationHeap, primitive, sendReceiver, sendArguments);
 
             // The argument view borrows the caller's stack. Run the fallback before shrinking it.
             // Keeping the result in the receiver's slot preserves all older stack entries.
             stack[receiverIndex] = result ? *result
-                : executeMethod(heap, *target, sendReceiver, sendArguments);
+                : executeMethod(heap, allocationHeap, *target, sendReceiver, sendArguments);
             stack.resize(receiverIndex + 1);
             break;
         }
@@ -106,8 +97,12 @@ Oop executeMethod(const Heap& heap, Oop method, Oop receiver, std::span<const Oo
 
 } // namespace
 
+Oop executeMethod(Heap& heap, Oop method) {
+    return executeMethod(heap, &heap, method, {}, {});
+}
+
 Oop executeMethod(const Heap& heap, Oop method) {
-    return executeMethod(heap, method, {}, {});
+    return executeMethod(heap, nullptr, method, {}, {});
 }
 
 } // namespace st80

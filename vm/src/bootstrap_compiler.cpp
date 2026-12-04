@@ -1,6 +1,7 @@
 #include "bootstrap_compiler.hpp"
 #include "interpreter.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
@@ -20,17 +21,11 @@ std::string_view trim(std::string_view text) {
     return text.substr(first, text.find_last_not_of(whitespace) - first + 1);
 }
 
-} // namespace
-
-Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
-                               std::string_view source) {
-    source = trim(source);
-    if (source.empty()) {
+std::int64_t parseSmallInteger(std::string_view literal) {
+    if (literal.empty()) {
         throw std::runtime_error("Expected a decimal SmallInteger literal");
     }
 
-    const auto separator = source.find_first_of(whitespace);
-    const auto literal = source.substr(0, separator);
     const auto* literalEnd = literal.data() + literal.size();
     std::int64_t value{};
     const auto [end, error] = std::from_chars(literal.data(), literalEnd, value);
@@ -40,17 +35,37 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
     if (error != std::errc{} || end != literalEnd) {
         throw std::runtime_error("Expected a decimal SmallInteger literal");
     }
+    return value;
+}
 
-    const auto selector = separator == std::string_view::npos
+} // namespace
+
+Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
+                               std::string_view source) {
+    source = trim(source);
+    const auto separator = std::min(source.find_first_of(whitespace), source.find('+'));
+    const auto value = parseSmallInteger(source.substr(0, separator));
+    const auto message = separator == std::string_view::npos
         ? std::string_view{} : trim(source.substr(separator));
-    if (!selector.empty() && selector != "yourself") {
-        throw std::runtime_error("Expected yourself after the SmallInteger literal");
-    }
 
-    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, value);
     constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
     constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
-    if (selector.empty()) {
+    if (message.starts_with('+')) {
+        const auto argument = parseSmallInteger(trim(message.substr(1)));
+        const auto receiver = heap.newSmallInteger(objects.smallIntegerClass, value);
+        const auto operand = heap.newSmallInteger(objects.smallIntegerClass, argument);
+        constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
+        constexpr std::array bytecodes{pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
+                                       sendOne, std::byte{2}, returnTop};
+        return heap.newCompiledMethod({}, std::array{receiver, operand, objects.additionSelector},
+                                      bytecodes);
+    }
+
+    if (!message.empty() && message != "yourself") {
+        throw std::runtime_error("Expected yourself or + after the SmallInteger literal");
+    }
+    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, value);
+    if (message.empty()) {
         constexpr std::array bytecodes{pushLiteral, std::byte{0}, returnTop};
         return heap.newCompiledMethod({}, std::array{integer}, bytecodes);
     }
