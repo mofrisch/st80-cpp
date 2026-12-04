@@ -6,24 +6,25 @@ interface Props {
 }
 
 const { tool } = Astro.props;
+const isClassBrowser = tool === 'Class Browser';
 ---
 
 <!doctype html>
-<html lang="de">
+<html lang={isClassBrowser ? 'en' : 'de'}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#13141e" />
+    <meta name="theme-color" content={isClassBrowser ? '#e5e4dc' : '#13141e'} />
     <title>{tool} · st80</title>
   </head>
-  <body>
+  <body class:list={{ 'class-browser-page': isClassBrowser }}>
     <header class="app-bar">
       <div class="shell app-bar-content">
         <div class="app-brand">
           <span class="app-icon" aria-hidden="true">st</span>
           <span class="wordmark">st80</span>
         </div>
-        <nav class="tool-nav" aria-label="Werkzeuge">
+        <nav class="tool-nav" aria-label={isClassBrowser ? 'Tools' : 'Werkzeuge'}>
           <a href="/" aria-current={tool === 'Workspace' ? 'page' : undefined}>Workspace</a>
           <a href="/browser/" aria-current={tool === 'Class Browser' ? 'page' : undefined}>Class Browser</a>
         </nav>

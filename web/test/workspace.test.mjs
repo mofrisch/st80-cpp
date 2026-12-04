@@ -9,8 +9,8 @@ import { createWorkspaceBridge } from '../server/workspace.mjs';
 const executable = process.env.ST80_VM
   || fileURLToPath(new URL('../../build/vm/st80', import.meta.url));
 
-async function startWorkspace(t) {
-  const bridge = createWorkspaceBridge({ executable });
+async function startWorkspace(t, vmExecutable = executable) {
+  const bridge = createWorkspaceBridge({ executable: vmExecutable });
   const server = createServer((request, response) => {
     bridge.middleware(request, response, () => response.writeHead(404).end());
   });
@@ -72,8 +72,14 @@ test('rejects invalid requests without interfering with a local Workspace', asyn
   assert.equal((await foreign.json()).ok, false);
 
   const oversized = await requestEvaluation(origin, sessionId, 'ä'.repeat(32_769));
-  assert.equal(oversized.ok, false);
-  assert.equal((await oversized.json()).ok, false);
+  assert.equal(oversized.status, 413);
+  assert.deepEqual(await oversized.json(), { ok: false, text: 'Der Smalltalk-Quelltext ist zu lang.' });
+
+  const oversizedMethod = await post(origin, '/api/browser/compile', {
+    sessionId, className: 'Object', side: 'instance', selector: 'yourself', source: 'ä'.repeat(32_769),
+  });
+  assert.equal(oversizedMethod.status, 413);
+  assert.deepEqual(await oversizedMethod.json(), { ok: false, text: 'The Smalltalk source is too long.' });
 
   const accepted = await requestEvaluation(origin, sessionId, '1 + 2');
   assert.equal(accepted.status, 200);
@@ -83,7 +89,24 @@ test('rejects invalid requests without interfering with a local Workspace', asyn
     sessionId, className: 'Object', side: 'instance', selector: 'yourself\nother', source: 'yourself ^self',
   });
   assert.equal(invalidMethod.status, 400);
-  assert.equal((await invalidMethod.json()).ok, false);
+  assert.deepEqual(await invalidMethod.json(), { ok: false, text: 'Select a method on the instance or class side.' });
+});
+
+test('reports startup failures in each tool’s language', async (t) => {
+  const directory = fileURLToPath(new URL('../server/', import.meta.url));
+  const origin = await startWorkspace(t, directory);
+  const sessionId = randomUUID();
+  const browser = await post(origin, '/api/browser/classes', { sessionId });
+  assert.equal(browser.status, 503);
+  assert.deepEqual(await browser.json(), {
+    ok: false, text: 'Could not start the VM. Build st80 with CMake in build/vm or set ST80_VM.',
+  });
+
+  const workspace = await requestEvaluation(origin, sessionId, '1 + 2');
+  assert.equal(workspace.status, 503);
+  assert.deepEqual(await workspace.json(), {
+    ok: false, text: 'Die VM konnte nicht starten. Baue st80 mit CMake in build/vm oder setze ST80_VM.',
+  });
 });
 
 test('browses and replaces methods on the same live image as the Workspace', async (t) => {
@@ -133,7 +156,7 @@ test('browses and replaces methods on the same live image as the Workspace', asy
   for (const source of ['answer ^', 'different ^99', 'BrowserCounter class>>answer ^0']) {
     const rejected = await compile('instance', source);
     assert.equal(rejected.ok, false);
-    assert.ok(rejected.text.length > 0);
+    assert.match(rejected.text, /^Could not compile method: /);
   }
   assert.deepEqual(await evaluate('(1 to: 20000) do: [ :each | each + 1 ]. BrowserCounter new answer'),
     { ok: true, text: '42' });
@@ -146,5 +169,6 @@ test('browses and replaces methods on the same live image as the Workspace', asy
 
   const isolated = await call('browser/classes', {}, randomUUID());
   assert.equal(isolated.classes.some(({ name }) => name === 'BrowserCounter'), false);
-  assert.equal((await methods('MissingBrowserClass')).ok, false);
+  assert.deepEqual(await methods('MissingBrowserClass'),
+    { ok: false, text: 'The selected class is not available in this session.' });
 });

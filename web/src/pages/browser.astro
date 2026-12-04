@@ -4,55 +4,69 @@ import '../styles/class-browser.css';
 ---
 
 <Workbench tool="Class Browser">
-  <main class="shell">
-    <div class="workspace-heading browser-heading">
-      <h1>Class Browser</h1>
-    </div>
-
+  <main class="shell browser-shell">
     <div class="class-browser">
-      <section class="pane browser-classes" aria-labelledby="classes-title">
-        <div class="pane-toolbar">
-          <h2 id="classes-title">Klassen</h2>
-          <button type="button" class="button button-clear" id="browser-refresh">Aktualisieren</button>
-        </div>
+      <header class="browser-title-bar">
+        <h1>Class Browser</h1>
         <div class="browser-search">
-          <label class="visually-hidden" for="class-filter">Klasse suchen</label>
-          <input type="search" id="class-filter" placeholder="Klasse suchen" autocomplete="off" />
+          <label class="visually-hidden" for="class-filter">Search classes</label>
+          <input type="search" id="class-filter" placeholder="Search classes" autocomplete="off" />
         </div>
-        <div class="browser-list-content">
-          <p class="browser-empty" id="classes-empty">Klassen werden geladen …</p>
-          <ul class="browser-choices" id="class-options" role="listbox" aria-labelledby="classes-title"></ul>
-        </div>
-      </section>
+        <button type="button" class="browser-action" id="browser-refresh">Refresh</button>
+      </header>
 
-      <section class="pane browser-methods" aria-labelledby="methods-title">
-        <div class="pane-toolbar">
-          <h2 id="methods-title">Methoden</h2>
-        </div>
-        <div class="browser-class-detail" id="class-detail" hidden>
-          <span id="class-name"></span>
-          <button type="button" class="browser-superclass" id="open-superclass" hidden></button>
-        </div>
-        <div class="browser-sides" role="group" aria-label="Methodenseite">
-          <button type="button" id="instance-side" aria-pressed="true" aria-disabled="true">Instanzseite</button>
-          <button type="button" id="class-side" aria-pressed="false" aria-disabled="true">Klassenseite</button>
-        </div>
-        <div class="browser-list-content">
-          <p class="browser-empty" id="methods-empty">Wähle eine Klasse.</p>
-          <ul class="browser-choices" id="method-options" role="listbox" aria-labelledby="methods-title"></ul>
-        </div>
-      </section>
+      <div class="browser-panes">
+        <section class="browser-pane" aria-labelledby="categories-title">
+          <h2 class="browser-pane-title" id="categories-title">Categories</h2>
+          <div class="browser-list-content">
+            <p class="browser-empty" id="categories-empty">Loading categories…</p>
+            <ul class="browser-choices" id="category-options" role="listbox" aria-labelledby="categories-title"></ul>
+          </div>
+        </section>
 
-      <section class="pane browser-source" aria-labelledby="browser-source-title">
-        <div class="pane-toolbar">
-          <h2 id="browser-source-title"><span class="pane-icon" aria-hidden="true">&lt;/&gt;</span> Quelltext</h2>
-          <button type="button" class="button button-run" id="browser-save" aria-keyshortcuts="Control+S Meta+S" disabled>
-            Speichern
+        <section class="browser-pane browser-classes" aria-labelledby="classes-title">
+          <h2 class="browser-pane-title" id="classes-title">Classes</h2>
+          <div class="browser-list-content">
+            <p class="browser-empty" id="classes-empty">Select a category.</p>
+            <ul class="browser-choices" id="class-options" role="listbox" aria-labelledby="classes-title"></ul>
+          </div>
+          <div class="browser-sides" role="group" aria-label="Method side">
+            <button type="button" id="instance-side" aria-pressed="true" aria-disabled="true">Instance side</button>
+            <button type="button" id="class-side" aria-pressed="false" aria-disabled="true">Class side</button>
+          </div>
+        </section>
+
+        <section class="browser-pane" aria-labelledby="protocols-title">
+          <h2 class="browser-pane-title" id="protocols-title">Protocols</h2>
+          <div class="browser-list-content">
+            <p class="browser-empty" id="protocols-empty">Select a class.</p>
+            <ul class="browser-choices" id="protocol-options" role="listbox" aria-labelledby="protocols-title"></ul>
+          </div>
+        </section>
+
+        <section class="browser-pane" aria-labelledby="methods-title">
+          <h2 class="browser-pane-title" id="methods-title">Methods</h2>
+          <div class="browser-list-content">
+            <p class="browser-empty" id="methods-empty">Select a protocol.</p>
+            <ul class="browser-choices" id="method-options" role="listbox" aria-labelledby="methods-title"></ul>
+          </div>
+        </section>
+      </div>
+
+      <section class="browser-source" aria-labelledby="browser-source-title">
+        <div class="browser-source-bar">
+          <h2 id="browser-source-title">Source code</h2>
+          <p id="method-name" class="browser-method-name" hidden></p>
+          <div class="browser-class-detail" id="class-detail" hidden>
+            <span class="visually-hidden" id="class-name"></span>
+            <button type="button" class="browser-superclass" id="open-superclass" hidden></button>
+          </div>
+          <button type="button" class="browser-action browser-save" id="browser-save" aria-keyshortcuts="Control+S Meta+S" disabled>
+            Save
           </button>
         </div>
-        <p id="method-name" class="browser-method-name" hidden></p>
         <div class="browser-source-body">
-          <p class="browser-empty" id="source-empty">Wähle eine Methode.</p>
+          <p class="browser-empty" id="source-empty">Select a method.</p>
           <textarea
             id="method-source"
             aria-labelledby="method-name"
@@ -65,7 +79,7 @@ import '../styles/class-browser.css';
         </div>
         <div class="browser-source-footer">
           <p id="browser-status" class="browser-status" role="status" aria-atomic="true"></p>
-          <span id="browser-dirty" hidden>Ungespeicherte Änderungen</span>
+          <span id="browser-dirty" hidden>Unsaved changes</span>
         </div>
       </section>
     </div>

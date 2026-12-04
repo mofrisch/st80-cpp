@@ -492,7 +492,7 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
     source = trimLeading(source);
     const auto [spelling, arguments] = doIt ? MethodPattern{} : readMethodPattern(source);
     if (!expectedSelector.empty() && spelling != expectedSelector) {
-        throw BootstrapSourceError("Der Selektor der ausgewählten Methode muss gleich bleiben.");
+        throw BootstrapSourceError("The selector of the selected method must stay the same.");
     }
     const auto argumentCount = arguments.size();
 
@@ -1022,7 +1022,7 @@ Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
     if (!expectedSelector.empty()) {
         const auto existingSelector = heap.findSymbol(expectedSelector);
         if (!existingSelector || !heap.lookupLocalMethod(klass, *existingSelector)) {
-            throw BootstrapSourceError("Die ausgewählte Methode ist auf dieser Seite nicht definiert.");
+            throw BootstrapSourceError("The selected method is not defined on this side.");
         }
     }
     const auto [method, selector] = compileBootstrapMethod(heap, objects, klass, source, false, expectedSelector);

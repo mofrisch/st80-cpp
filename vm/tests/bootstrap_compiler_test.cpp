@@ -1698,9 +1698,9 @@ void confinesMethodReplacementToTheSelectedClassAndSelector() {
         }
         throw std::runtime_error("An incompatible method replacement was accepted");
     };
-    reject(child, "value ^42", "value", "Die ausgewählte Methode ist auf dieser Seite nicht definiert.");
-    reject(base, "unknown ^42", "unknown", "Die ausgewählte Methode ist auf dieser Seite nicht definiert.");
-    reject(base, "renamed ^42", "value", "Der Selektor der ausgewählten Methode muss gleich bleiben.");
+    reject(child, "value ^42", "value", "The selected method is not defined on this side.");
+    reject(base, "unknown ^42", "unknown", "The selected method is not defined on this side.");
+    reject(base, "renamed ^42", "value", "The selector of the selected method must stay the same.");
     if (!baseMethod || heap.lookupLocalMethod(base, selector) != baseMethod ||
         heap.lookupLocalMethod(child, selector) || heap.findSymbol("renamed")) {
         throw std::runtime_error("Rejected replacements must leave the existing method and selectors intact");

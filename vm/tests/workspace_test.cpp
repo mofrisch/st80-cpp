@@ -136,9 +136,9 @@ void browsesAndCompilesMethodsWithAndWithoutSource() {
                      frame("compile", "WorkspaceSample\nclass\nanswer\nrenamed ^1") +
                      frame("compile", "WorkspaceSample\ninstance\nyourself\nyourself ^self") +
                      frame("methods", "WorkspaceSample"),
-                 frame("error", "Fehler: Ungültige Methode: Invalid bootstrap method") +
-                     frame("error", "Fehler: Ungültige Methode: Der Selektor der ausgewählten Methode muss gleich bleiben.") +
-                     frame("error", "Fehler: Ungültige Methode: Die ausgewählte Methode ist auf dieser Seite nicht definiert.") +
+                 frame("error", "Could not compile method: Invalid bootstrap method") +
+                     frame("error", "Could not compile method: The selector of the selected method must stay the same.") +
+                     frame("error", "Could not compile method: The selected method is not defined on this side.") +
                      frame("ok", originalMethods));
 
     const auto beforeCompile = heap.collectionCount();
@@ -158,12 +158,12 @@ void recoversFromInvalidBrowserRequests() {
                      frame("methods", "Missing") + frame("compile", "Object\nyourself") +
                      frame("compile", "Object\n\nyourself\nyourself ^self") +
                      frame("compile", "Object\nboth\nyourself\nyourself ^self") + frame("", "3 + 4"),
-                 frame("error", "Fehler: Ungültige Workspace-Anfrage.") +
-                     frame("error", "Fehler: Die ausgewählte Klasse ist in dieser Sitzung nicht vorhanden.") +
-                     frame("error", "Fehler: Die ausgewählte Klasse ist in dieser Sitzung nicht vorhanden.") +
-                     frame("error", "Fehler: Die Anfrage zum Übersetzen der Methode ist unvollständig.") +
-                     frame("error", "Fehler: Die Anfrage zum Übersetzen der Methode ist unvollständig.") +
-                     frame("error", "Fehler: Die Anfrage muss die Instanzseite oder die Klassenseite wählen.") +
+                 frame("error", "Invalid Class Browser request.") +
+                     frame("error", "The selected class is not available in this session.") +
+                     frame("error", "The selected class is not available in this session.") +
+                     frame("error", "The method compilation request is incomplete.") +
+                     frame("error", "The method compilation request is incomplete.") +
+                     frame("error", "Select the instance side or the class side.") +
                      frame("ok", "7"));
 }
 

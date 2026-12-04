@@ -128,7 +128,7 @@ std::string classCatalog(const Heap& heap) {
 Oop browserClass(const Heap& heap, std::string_view name) {
     const auto klass = heap.findClass(name);
     if (!klass || heap.findClass("Metaclass") == heap.classOf(*klass)) {
-        throw std::invalid_argument("Die ausgewählte Klasse ist in dieser Sitzung nicht vorhanden.");
+        throw std::invalid_argument("The selected class is not available in this session.");
     }
     return *klass;
 }
@@ -163,11 +163,11 @@ std::string classMethods(const Heap& heap, std::string_view name) {
     return json;
 }
 
-std::string compileBrowserMethod(Heap& heap, const BootstrapObjects& objects, std::string_view payload) {
+WorkspaceResult compileBrowserMethod(Heap& heap, const BootstrapObjects& objects, std::string_view payload) try {
     const auto readField = [&] {
         const auto delimiter = payload.find('\n');
         if (delimiter == std::string_view::npos || delimiter == 0) {
-            throw std::invalid_argument("Die Anfrage zum Übersetzen der Methode ist unvollständig.");
+            throw std::invalid_argument("The method compilation request is incomplete.");
         }
         const auto field = payload.substr(0, delimiter);
         payload.remove_prefix(delimiter + 1);
@@ -177,11 +177,13 @@ std::string compileBrowserMethod(Heap& heap, const BootstrapObjects& objects, st
     const auto side = readField();
     const auto selector = readField();
     if (side != "instance" && side != "class") {
-        throw std::invalid_argument("Die Anfrage muss die Instanzseite oder die Klassenseite wählen.");
+        throw std::invalid_argument("Select the instance side or the class side.");
     }
     const auto owner = side == "class" ? heap.classOf(klass) : klass;
     static_cast<void>(loadBootstrapMethod(heap, objects, owner, payload, selector));
-    return std::string{payload};
+    return {false, std::string{payload}};
+} catch (const BootstrapSourceError& error) {
+    return {true, std::string{"Could not compile method: "} + error.what()};
 }
 
 WorkspaceResult processRequest(Heap& heap, const BootstrapObjects& objects, Oop errorClass,
@@ -196,15 +198,14 @@ WorkspaceResult processRequest(Heap& heap, const BootstrapObjects& objects, Oop 
         return {false, classMethods(heap, request.payload)};
     }
     if (request.command == "compile") {
-        return {false, compileBrowserMethod(heap, objects, request.payload)};
+        return compileBrowserMethod(heap, objects, request.payload);
     }
-    return {true, "Fehler: Ungültige Workspace-Anfrage."};
-} catch (const BootstrapSourceError& error) {
-    return {true, std::string{"Fehler: Ungültige Methode: "} + error.what()};
+    return {true, "Invalid Class Browser request."};
 } catch (const std::bad_alloc&) {
     throw;
 } catch (const std::exception& error) {
-    return {true, std::string{"Fehler: "} + error.what()};
+    const auto prefix = request.command == "evaluate" ? "Fehler: " : "";
+    return {true, std::string{prefix} + error.what()};
 }
 
 } // namespace

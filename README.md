@@ -42,14 +42,16 @@ ausgewertet. Der Workspace behält Definitionen während der Sitzung im Speicher
 Nach 30 Minuten ohne Auswertung oder einem Serverneustart beginnt die nächste
 Auswertung mit einem frischen Heap.
 
-Über **Class Browser** öffnest du die Klassen der laufenden VM. Wähle eine
-Klasse und ihre Instanz- oder Klassenseite, um die direkt definierten Methoden
-zu sehen. Änderungen am Methodentext lassen sich direkt kompilieren und gelten
-bis zum Ende der VM-Sitzung auch im Workspace desselben Tabs.
+Im **Class Browser** führen vier Listen von der Kategorie über Klasse und
+Protokoll zur Methode. Die Kategorien folgen der Klassenhierarchie, die
+Protokolle ergeben sich aus den Selektoren. Unter der Klassenliste wechselst du
+zwischen Instanz- und Klassenseite. Änderungen am Quelltext lassen sich direkt
+kompilieren und gelten bis zum Ende der VM-Sitzung auch im Workspace desselben
+Tabs.
 
 Der lokale Astro-Server startet dafür `build/vm/st80`. Wenn die VM in einem
 anderen Ordner gebaut wurde, gib ihren Pfad über `ST80_VM` an.
 
 ```sh
-node --test web/test/workspace.test.mjs
+node --test web/test/*.test.mjs
 ```
