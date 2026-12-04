@@ -10,10 +10,12 @@ enum class Opcode : unsigned char {
     returnTop = 0x02,  // Returns the object at the top of this invocation's stack.
     sendUnary = 0x03,  // Followed by a selector literal index. Replaces receiver with result.
     sendOne = 0x04,    // Followed by a selector literal index. Replaces receiver and argument with result.
-    pushArgument = 0x05 // Followed by a zero-based argument index.
+    pushArgument = 0x05, // Followed by a zero-based argument index.
+    pushReceiver = 0x06  // Pushes the receiver of this invocation (Smalltalk self).
 };
 
-// Runs the entry method's bytecodes with no arguments. Primitives are tried on message sends.
+// Runs the entry method's bytecodes without a receiver or arguments.
+// Primitives are tried on message sends.
 // Throws std::runtime_error for malformed bytecode or a missing method.
 [[nodiscard]] Oop executeMethod(const Heap& heap, Oop method);
 

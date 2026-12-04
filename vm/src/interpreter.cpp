@@ -17,7 +17,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, unsigned int number, Oop recei
     return std::nullopt;
 }
 
-Oop executeMethod(const Heap& heap, Oop method, std::span<const Oop> arguments) {
+Oop executeMethod(const Heap& heap, Oop method, Oop receiver, std::span<const Oop> arguments) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
 
@@ -48,6 +48,12 @@ Oop executeMethod(const Heap& heap, Oop method, std::span<const Oop> arguments) 
             stack.push_back(readOperand(arguments, "PushArgument requires an argument index",
                                         "Argument index out of range"));
             break;
+        case Opcode::pushReceiver:
+            if (receiver == Oop{}) {
+                throw std::runtime_error("PushReceiver requires a receiver");
+            }
+            stack.push_back(receiver);
+            break;
         case Opcode::sendUnary:
         case Opcode::sendOne: {
             const bool unary = opcode == Opcode::sendUnary;
@@ -62,18 +68,19 @@ Oop executeMethod(const Heap& heap, Oop method, std::span<const Oop> arguments) 
 
             // At a send, the receiver is already on the stack immediately below its arguments.
             const auto receiverIndex = stack.size() - argumentCount - 1;
-            const auto receiver = stack[receiverIndex];
-            const auto target = heap.lookupMethod(heap.classOf(receiver), selector);
+            const auto sendReceiver = stack[receiverIndex];
+            const auto target = heap.lookupMethod(heap.classOf(sendReceiver), selector);
             if (!target) {
                 throw std::runtime_error("Message not understood");
             }
             const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
-            const auto result = tryPrimitive(heap, heap.primitiveNumber(*target), receiver,
+            const auto result = tryPrimitive(heap, heap.primitiveNumber(*target), sendReceiver,
                                              sendArguments);
 
             // The argument view borrows the caller's stack. Run the fallback before shrinking it.
             // Keeping the result in the receiver's slot preserves all older stack entries.
-            stack[receiverIndex] = result ? *result : executeMethod(heap, *target, sendArguments);
+            stack[receiverIndex] = result ? *result
+                : executeMethod(heap, *target, sendReceiver, sendArguments);
             stack.resize(receiverIndex + 1);
             break;
         }
@@ -93,7 +100,7 @@ Oop executeMethod(const Heap& heap, Oop method, std::span<const Oop> arguments) 
 } // namespace
 
 Oop executeMethod(const Heap& heap, Oop method) {
-    return executeMethod(heap, method, {});
+    return executeMethod(heap, method, {}, {});
 }
 
 } // namespace st80

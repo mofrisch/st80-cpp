@@ -1,121 +1,221 @@
 #include "interpreter.hpp"
+#include "test_runner.hpp"
 
 #include <array>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
+namespace {
+
+using st80::Heap;
+using st80::Oop;
 using st80::Opcode;
 
-int main() {
-    st80::Heap heap;
+constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
+constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
+constexpr auto pushReceiver = static_cast<std::byte>(Opcode::pushReceiver);
+constexpr auto sendUnary = static_cast<std::byte>(Opcode::sendUnary);
+constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
+constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
+
+constexpr std::array returnLiteral{pushLiteral, std::byte{0}, returnTop};
+constexpr std::array returnArgument{pushArgument, std::byte{0}, returnTop};
+constexpr std::array returnReceiver{pushReceiver, returnTop};
+constexpr std::array sendUnaryAndReturn{pushLiteral, std::byte{0}, sendUnary, std::byte{1}, returnTop};
+constexpr std::array sendOneAndReturn{pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
+                                      sendOne, std::byte{2}, returnTop};
+
+void expectResult(const Heap& heap, Oop method, Oop expected, const char* message) {
+    if (st80::executeMethod(heap, method) != expected) {
+        throw std::runtime_error(message);
+    }
+}
+
+// Match the exact error so a fixture cannot pass by failing at an earlier instruction.
+void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string_view message,
+                   std::span<const Oop> literals = {}) {
+    const auto method = heap.newCompiledMethod({}, literals, bytecodes);
+    try {
+        static_cast<void>(st80::executeMethod(heap, method));
+    } catch (const std::runtime_error& error) {
+        if (error.what() == message) {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected interpreter failure: " + std::string(message));
+}
+
+void returnsTopLiteral() {
+    Heap heap;
     const auto first = heap.newInstance({}, 0);
     const auto second = heap.newInstance({}, 0);
-    const std::array literals{first, second};
-    const auto push = static_cast<std::byte>(Opcode::pushLiteral);
-    const auto ret = static_cast<std::byte>(Opcode::returnTop);
+    const std::array code{pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, returnTop};
+    const auto method = heap.newCompiledMethod({}, std::array{first, second}, code);
 
-    const std::array code{push, std::byte{0}, push, std::byte{1}, ret};
-    const auto method = heap.newCompiledMethod({}, literals, code);
-    if (st80::executeMethod(heap, method) != second) {
-        throw std::runtime_error("Expected the last pushed literal");
-    }
+    expectResult(heap, method, second, "Expected the last pushed literal");
+}
 
-    // Match the exact error so a fixture cannot pass by failing at an earlier instruction.
-    const auto expectFailure = [&](std::span<const std::byte> bytecodes, std::string_view message,
-                                   std::span<const st80::Oop> methodLiterals = {}) {
-        const auto invalidMethod = heap.newCompiledMethod({}, methodLiterals, bytecodes);
-        try {
-            static_cast<void>(st80::executeMethod(heap, invalidMethod));
-        } catch (const std::runtime_error& error) {
-            if (error.what() == message) {
-                return;
-            }
-            throw;
-        }
-        throw std::runtime_error("Malformed bytecode was accepted");
-    };
+void rejectsInvalidEntryBytecode() {
+    Heap heap;
+    const std::array literals{heap.newInstance({}, 0), heap.newInstance({}, 0)};
 
-    expectFailure(std::array{push}, "PushLiteral requires a literal index");
-    expectFailure(std::array{push, std::byte{2}, ret}, "Literal index out of range", literals);
-    expectFailure(std::array{ret}, "ReturnTop requires a value on the stack");
-    expectFailure(std::array{std::byte{0xff}}, "Unknown opcode");
-    expectFailure(std::array{push, std::byte{0}}, "Method ended without ReturnTop", literals);
+    expectFailure(heap, std::array{pushLiteral}, "PushLiteral requires a literal index");
+    expectFailure(heap, std::array{pushLiteral, std::byte{2}, returnTop}, "Literal index out of range",
+                  literals);
+    expectFailure(heap, std::array{pushArgument}, "PushArgument requires an argument index");
+    expectFailure(heap, returnArgument, "Argument index out of range");
+    expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
+    expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
+    expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
+    expectFailure(heap, std::array{pushLiteral, std::byte{0}}, "Method ended without ReturnTop",
+                  literals);
+}
 
-    const auto send = static_cast<std::byte>(Opcode::sendUnary);
+void dispatchesOnCurrentReceiverClass() {
+    Heap heap;
     const auto firstClass = heap.newInstance({}, 0);
     const auto secondClass = heap.newInstance({}, 0);
     const auto selector = heap.newInstance({}, 0);
     const auto receiver = heap.newInstance(firstClass, 0);
-    const std::array sendCode{push, std::byte{0}, send, std::byte{1}, ret};
-    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendCode);
-    const std::array returnLiteral{push, std::byte{0}, ret};
-    const auto firstMethod = heap.newCompiledMethod({}, std::array{first}, returnLiteral);
+    const auto firstResult = heap.newInstance({}, 0);
+    const auto secondResult = heap.newInstance({}, 0);
+    const auto firstMethod = heap.newCompiledMethod({}, std::array{firstResult}, returnLiteral);
+    const auto secondMethod = heap.newCompiledMethod({}, std::array{secondResult}, returnLiteral);
     heap.installMethod(firstClass, selector, firstMethod);
-    heap.installMethod(secondClass, selector, method);
+    heap.installMethod(secondClass, selector, secondMethod);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
 
-    if (st80::executeMethod(heap, caller) != first) {
-        throw std::runtime_error("Send must return the first class's method result");
-    }
+    expectResult(heap, caller, firstResult, "Send must return the first class's method result");
+
     // Reuse the same caller and selector to isolate the effect of changing the receiver's class.
     heap.setClass(receiver, secondClass);
-    if (st80::executeMethod(heap, caller) != second) {
-        throw std::runtime_error("Send must use the receiver's current class");
+    expectResult(heap, caller, secondResult, "Send must use the receiver's current class");
+}
+
+void rejectsInvalidSends() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const std::array literals{receiver, selector};
+
+    expectFailure(heap, std::array{sendUnary}, "SendUnary requires a selector index");
+    expectFailure(heap, std::array{sendUnary, std::byte{0}},
+                  "SendUnary requires a receiver on the stack", std::array{selector});
+    expectFailure(heap, sendUnaryAndReturn, "Message not understood", literals);
+    expectFailure(heap, std::array{sendOne}, "SendOne requires a selector index");
+    expectFailure(heap, std::array{pushLiteral, std::byte{0}, sendOne, std::byte{1}},
+                  "SendOne requires a receiver and an argument on the stack", literals);
+}
+
+void yourselfReturnsEachReceiver() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto yourselfSelector = heap.newInstance({}, 0);
+    const auto yourselfMethod = heap.newCompiledMethod({}, {}, returnReceiver);
+    heap.installMethod(klass, yourselfSelector, yourselfMethod);
+
+    const std::array receivers{heap.newInstance(klass, 0), heap.newInstance(klass, 0)};
+    for (const auto receiver : receivers) {
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{receiver, yourselfSelector}, sendUnaryAndReturn);
+        expectResult(heap, caller, receiver, "Yourself must return the receiver of each send");
     }
+}
 
-    expectFailure(std::array{send}, "SendUnary requires a selector index");
-    expectFailure(std::array{send, std::byte{0}}, "SendUnary requires a receiver on the stack",
-                  std::array{selector});
-    expectFailure(sendCode, "Message not understood", std::array{receiver, first});
-
-    const auto sendOne = static_cast<std::byte>(Opcode::sendOne);
-    const auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
-    const auto argumentSelector = heap.newInstance({}, 0);
+void passesArgumentToBytecode() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto argument = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
 
     // The callee has no literals. The echoed value must come from the caller's argument.
-    const std::array returnArgument{pushArgument, std::byte{0}, ret};
-    const auto echoMethod = heap.newCompiledMethod({}, {}, returnArgument);
-    heap.installMethod(secondClass, argumentSelector, echoMethod);
+    const auto method = heap.newCompiledMethod({}, {}, returnArgument);
+    heap.installMethod(klass, selector, method);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{receiver, argument, selector}, sendOneAndReturn);
 
-    const std::array sendArgument{push, std::byte{0}, push, std::byte{1},
-                                  sendOne, std::byte{2}, ret};
-    const std::array echoLiterals{receiver, first, argumentSelector};
-    const auto echoCaller = heap.newCompiledMethod({}, echoLiterals, sendArgument);
-    if (st80::executeMethod(heap, echoCaller) != first) {
-        throw std::runtime_error("SendOne must return the argument read by the called method");
-    }
+    expectResult(heap, caller, argument, "SendOne must return the argument read by the called method");
+}
 
-    expectFailure(std::array{pushArgument}, "PushArgument requires an argument index");
-    expectFailure(returnArgument, "Argument index out of range");
-    expectFailure(std::array{sendOne}, "SendOne requires a selector index");
-    expectFailure(std::array{push, std::byte{0}, sendOne, std::byte{2}},
-                  "SendOne requires a receiver and an argument on the stack", echoLiterals);
+void replacesSendOperandsWithResult() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto argument = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto method = heap.newCompiledMethod({}, {}, returnArgument);
+    heap.installMethod(klass, selector, method);
 
     // The second send would have enough operands if the first send left either operand behind.
-    const std::array consecutiveSends{push, std::byte{0}, push, std::byte{1},
-                                      sendOne, std::byte{2}, sendOne, std::byte{2}, ret};
-    expectFailure(consecutiveSends, "SendOne requires a receiver and an argument on the stack",
-                  echoLiterals);
+    const std::array code{pushLiteral, std::byte{0}, pushLiteral, std::byte{1}, sendOne, std::byte{2},
+                          sendOne, std::byte{2}, returnTop};
+    expectFailure(heap, code, "SendOne requires a receiver and an argument on the stack",
+                  std::array{receiver, argument, selector});
+}
 
-    const auto classSelector = heap.newInstance({}, 0);
-    const auto classCaller = heap.newCompiledMethod({}, std::array{receiver, classSelector}, sendCode);
+void returnsClassFromPrimitive() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto fallbackResult = heap.newInstance({}, 0);
 
     // Give the fallback a distinct return value so the test can tell which path ran.
-    const auto classMethod = heap.newCompiledMethod({}, std::array{first}, returnLiteral, 111);
-    heap.installMethod(secondClass, classSelector, classMethod);
-    if (st80::executeMethod(heap, classCaller) != secondClass) {
-        throw std::runtime_error("Primitive 111 must return the receiver's class");
-    }
+    const auto method = heap.newCompiledMethod({}, std::array{fallbackResult}, returnLiteral, 111);
+    heap.installMethod(klass, selector, method);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
 
-    const auto unknownPrimitive = heap.newCompiledMethod({}, std::array{first}, returnLiteral, 999);
-    heap.installMethod(secondClass, classSelector, unknownPrimitive);
-    if (st80::executeMethod(heap, classCaller) != first) {
-        throw std::runtime_error("An unknown primitive must fall back to bytecode");
-    }
+    expectResult(heap, caller, klass, "Primitive 111 must return the receiver's class");
+}
+
+void fallsBackForUnknownPrimitive() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto fallbackResult = heap.newInstance({}, 0);
+    const auto method = heap.newCompiledMethod({}, std::array{fallbackResult}, returnLiteral, 999);
+    heap.installMethod(klass, selector, method);
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+
+    expectResult(heap, caller, fallbackResult, "An unknown primitive must fall back to bytecode");
+}
+
+void preservesArgumentForPrimitiveFallback() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(klass, 0);
+    const auto argument = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
 
     // The argument makes primitive 111 inapplicable. The fallback still needs to read it.
-    const auto classWithArgument = heap.newCompiledMethod({}, {}, returnArgument, 111);
-    heap.installMethod(secondClass, argumentSelector, classWithArgument);
-    if (st80::executeMethod(heap, echoCaller) != first) {
-        throw std::runtime_error("A failed primitive must preserve arguments for the fallback");
-    }
+    const auto method = heap.newCompiledMethod({}, {}, returnArgument, 111);
+    heap.installMethod(klass, selector, method);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{receiver, argument, selector}, sendOneAndReturn);
+
+    expectResult(heap, caller, argument, "A failed primitive must preserve arguments for the fallback");
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    using st80::test::TestCase;
+    constexpr std::array cases{
+        TestCase{"returnsTopLiteral", returnsTopLiteral},
+        TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
+        TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
+        TestCase{"rejectsInvalidSends", rejectsInvalidSends},
+        TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
+        TestCase{"passesArgumentToBytecode", passesArgumentToBytecode},
+        TestCase{"replacesSendOperandsWithResult", replacesSendOperandsWithResult},
+        TestCase{"returnsClassFromPrimitive", returnsClassFromPrimitive},
+        TestCase{"fallsBackForUnknownPrimitive", fallsBackForUnknownPrimitive},
+        TestCase{"preservesArgumentForPrimitiveFallback", preservesArgumentForPrimitiveFallback},
+    };
+    return st80::test::runTests(argc, argv, cases);
 }
