@@ -1,2 +1,2 @@
 InvalidExpression>>printString
-    ^'Fehler: Ungültiger Ausdruck'
+    ^'Error: Invalid expression'

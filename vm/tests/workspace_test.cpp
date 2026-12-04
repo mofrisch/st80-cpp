@@ -88,19 +88,21 @@ void recoversFromEvaluationAndPrintingErrors() {
 
     expectOutput(heap, objects, frame("", "1 +") + frame("", "42 missingSelector: 1") +
                      frame("", "Object new error: 'Grüße aus Smalltalk'") +
+                     frame("", "Object new error: 'Globaler Name bereits vergeben'") +
                      frame("", "'Fehler: Ungültiger Ausdruck'") +
                      frame("", "SmallInteger compile: 'printString ^nil'") +
                      frame("", "1 + 2") + frame("", "'still running'"),
                  frame("error", "Error: Invalid expression") +
                      frame("error", "Error: Message not understood: missingSelector:") +
                      frame("error", "Error: Grüße aus Smalltalk") +
+                     frame("error", "Error: Globaler Name bereits vergeben") +
                      frame("ok", "'Fehler: Ungültiger Ausdruck'") +
                      frame("ok", "printString") +
                      frame("error", "Error: printString did not return a String") +
                      frame("ok", "'still running'"));
 }
 
-void translatesClassAndCompilerDiagnostics() {
+void reportsClassAndCompilerDiagnostics() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     expectOutput(heap, objects, frame("", "SmallInteger compile: 'example ^'") +
@@ -208,7 +210,7 @@ int main(int argc, char* argv[]) {
         TestCase{"keepsMultilineUtf8AndMaximumSizedRequestsFramed", keepsMultilineUtf8AndMaximumSizedRequestsFramed},
         TestCase{"rejectsMalformedTransportWithoutWritingAResponse", rejectsMalformedTransportWithoutWritingAResponse},
         TestCase{"recoversFromEvaluationAndPrintingErrors", recoversFromEvaluationAndPrintingErrors},
-        TestCase{"translatesClassAndCompilerDiagnostics", translatesClassAndCompilerDiagnostics},
+        TestCase{"reportsClassAndCompilerDiagnostics", reportsClassAndCompilerDiagnostics},
         TestCase{"preservesCustomizedErrorPrinters", preservesCustomizedErrorPrinters},
         TestCase{"reportsAnEmptyEvaluationHandleAsAnError", reportsAnEmptyEvaluationHandleAsAnError},
         TestCase{"browsesAndCompilesMethodsWithAndWithoutSource", browsesAndCompilesMethodsWithAndWithoutSource},

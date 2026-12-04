@@ -68,59 +68,18 @@ struct WorkspaceResult {
     std::string text;
 };
 
-std::string workspaceErrorText(std::string_view printed, bool invalidExpression) {
-    if (invalidExpression) {
-        return printed == "Fehler: Ungültiger Ausdruck" ? "Error: Invalid expression" : std::string{printed};
-    }
-
-    // Translate the terminal's standard diagnostics only after identifying a failed evaluation.
-    // The rest of the message, including any text supplied by Smalltalk code, is kept as written.
-    constexpr std::string_view terminalErrorPrefix = "Fehler: ";
-    if (!printed.starts_with(terminalErrorPrefix)) {
-        return std::string{printed};
-    }
-    printed.remove_prefix(terminalErrorPrefix.size());
-
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 4> messages{{
-        {"Klassenname muss ein Symbol sein", "Class name must be a Symbol"},
-        {"Instanzvariablennamen müssen ein String sein", "Instance variable names must be a String"},
-        {"Globaler Name bereits vergeben", "The global name is already in use"},
-        {"Quelltext muss ein String sein", "Source code must be a String"},
-    }};
-    std::string result{"Error: "};
-    for (const auto& [german, english] : messages) {
-        if (printed == german) {
-            return result.append(english);
-        }
-    }
-
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 3> prefixes{{
-        {"Nachricht nicht verstanden: ", "Message not understood: "},
-        {"Ungültige Methode: ", "Invalid method: "},
-        {"Ungültige Klassendefinition: ", "Invalid class definition: "},
-    }};
-    for (const auto& [german, english] : prefixes) {
-        if (printed.starts_with(german)) {
-            return result.append(english).append(printed.substr(german.size()));
-        }
-    }
-    return result.append(printed);
-}
-
 WorkspaceResult evaluate(Heap& heap, const BootstrapObjects& objects, Oop errorClass, std::string_view source) {
     const auto text = heap.newString(objects.stringClass, source);
     const auto value = sendUnary(heap, text, objects.evaluateSelector);
     if (value == Oop{}) {
         return {true, "Error: The expression did not return a value"};
     }
-    const auto invalidExpression = value == objects.invalidExpression;
-    const auto failed = invalidExpression || heap.classOf(value) == errorClass;
+    const auto failed = value == objects.invalidExpression || heap.classOf(value) == errorClass;
     const auto printed = sendUnary(heap, value, objects.printStringSelector);
     if (!heap.isString(printed)) {
         throw std::runtime_error("printString did not return a String");
     }
-    const auto result = heap.stringValue(printed);
-    return {failed, failed ? workspaceErrorText(result, invalidExpression) : std::string{result}};
+    return {failed, std::string{heap.stringValue(printed)}};
 }
 
 void appendJsonString(std::string& json, std::string_view value) {

@@ -832,13 +832,13 @@ void rejectsInvalidBootstrapCompileInvocations() {
     const auto wrongType = heap.newCompiledMethod({}, std::array{klass, objects.nilObject, compile}, sendOneAndReturn);
     expectPrimitiveError([&] {
         static_cast<void>(st80::executeMethod(heap, wrongType));
-    }, "Quelltext muss ein String sein");
+    }, "Source code must be a String");
 
     const auto invalid = heap.newString(objects.stringClass, "probeValue ^(self");
     const auto invalidCaller = heap.newCompiledMethod({}, std::array{klass, invalid, compile}, sendOneAndReturn);
     expectPrimitiveError([&] {
         static_cast<void>(st80::executeMethod(heap, invalidCaller));
-    }, "Ungültige Methode: Expected a closing parenthesis");
+    }, "Invalid method: Expected a closing parenthesis");
 }
 
 st80::Oop subclassSend(Heap& heap, st80::Oop superclass, st80::Oop name, st80::Oop instanceVariables) {
@@ -897,7 +897,7 @@ void rejectsClassDefinitionsWithoutChangingBindings() {
         return st80::executeMethod(heap, lookup);
     };
     const auto reject = [&](std::string_view name, std::string_view fields,
-                            std::string_view diagnostic = "Ungültige Klassendefinition: ") {
+                            std::string_view diagnostic = "Invalid class definition: ") {
         const auto send = subclassSend(heap, parent, heap.internSymbol(name), heap.newString(objects.stringClass, fields));
         try {
             static_cast<void>(st80::executeMethod(heap, send));
@@ -927,7 +927,7 @@ void rejectsClassDefinitionsWithoutChangingBindings() {
         }
     }
 
-    reject("RuntimeParent", "other", "Globaler Name bereits vergeben");
+    reject("RuntimeParent", "other", "The global name is already in use");
     const auto parentFields = heap.instanceVariableNames(parent);
     if (heap.findClass("RuntimeParent") != parent ||
         heap.findClass("RuntimeParent class") != originalMetaclass ||
@@ -938,7 +938,7 @@ void rejectsClassDefinitionsWithoutChangingBindings() {
 
     const auto bind = st80::compileBootstrapExpression(heap, objects, "Smalltalk at: #Occupied put: 41");
     const auto occupiedValue = st80::executeMethod(heap, bind);
-    reject("Occupied", "", "Globaler Name bereits vergeben");
+    reject("Occupied", "", "The global name is already in use");
     if (heap.findClass("Occupied") || heap.findClass("Occupied class") || stored("Occupied", "at:") != occupiedValue) {
         throw std::runtime_error("A global name bound to a value must not be taken by a new class");
     }
@@ -969,7 +969,7 @@ void declinesInvalidBootstrapSubclassInvocations() {
     }, "Class subclass: requires a mutable heap");
     expectPrimitiveError([&] {
         static_cast<void>(trySubclass(heap.classOf(objects.objectClass), valid));
-    }, "Ungültige Klassendefinition: Expected an ordinary superclass");
+    }, "Invalid class definition: Expected an ordinary superclass");
     if (heap.findClass("RuntimeClass")) {
         throw std::runtime_error("A rejected primitive call must not create the class");
     }

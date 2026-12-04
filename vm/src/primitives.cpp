@@ -609,7 +609,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         try {
             return loadBootstrapMethod(*allocationHeap, objects, receiver, heap.stringValue(arguments.front()));
         } catch (const BootstrapSourceError& error) {
-            const auto text = std::string{"Ungültige Methode: "} + error.what();
+            const auto text = std::string{"Invalid method: "} + error.what();
             throw SmalltalkError(allocationHeap->newString(objects.stringClass, text), text);
         }
     }
@@ -626,7 +626,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             return defineBootstrapSubclass(*allocationHeap, receiver, heap.stringValue(arguments[0]),
                                            heap.stringValue(arguments[1]));
         } catch (const BootstrapSourceError& error) {
-            const auto text = std::string{"Ungültige Klassendefinition: "} + error.what();
+            const auto text = std::string{"Invalid class definition: "} + error.what();
             const auto stringClass = heap.findClass("String").value();
             throw SmalltalkError(allocationHeap->newString(stringClass, text), text);
         }

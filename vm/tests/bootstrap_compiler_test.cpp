@@ -985,15 +985,17 @@ void runsSmalltalkReplUntilEof() {
                   "st80v0.1> 20\nst80v0.1> 14\nst80v0.1> true\nst80v0.1> false\nst80v0.1> nil\n"
                   "st80v0.1> nil\nst80v0.1> "},
         std::pair{"42-1\n-42--1\n1-1", "st80v0.1> 41\nst80v0.1> -41\nst80v0.1> 0\nst80v0.1> "},
-        std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
+        std::pair{"1 +\n42+1\n", "st80v0.1> Error: Invalid expression\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"42 unbekannt: 1\n42+1",
-                  "st80v0.1> Fehler: Nachricht nicht verstanden: unbekannt:\nst80v0.1> 43\nst80v0.1> "},
+                  "st80v0.1> Error: Message not understood: unbekannt:\nst80v0.1> 43\nst80v0.1> "},
+        std::pair{"42 error: 'Grüße aus Smalltalk'\n42+1",
+                  "st80v0.1> Error: Grüße aus Smalltalk\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"SmallInteger compile: 'doppelt ^self + self'\n"
                   "21 doppelt\n"
                   "SmallInteger compile: 'doppelt ^(self + self'\n"
                   "21 doppelt",
                   "st80v0.1> doppelt\nst80v0.1> 42\n"
-                  "st80v0.1> Fehler: Ungültige Methode: Expected a closing parenthesis\n"
+                  "st80v0.1> Error: Invalid method: Expected a closing parenthesis\n"
                   "st80v0.1> 42\nst80v0.1> "},
         std::pair{"Smalltalk class == SystemDictionary\n"
                   "(Smalltalk at: #Smalltalk) == Smalltalk\n"
@@ -1013,8 +1015,8 @@ void runsSmalltalkReplUntilEof() {
                   "st80v0.1> 42\nst80v0.1> 42\nst80v0.1> "},
         std::pair{"| x | x := 3. x * 14.\n| x | x := 1. (x + .\n"
                   "| x | x := #(16r2A). x first\nx\n4. 7",
-                  "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
-                  "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 7\nst80v0.1> "},
+                  "st80v0.1> 42\nst80v0.1> Error: Invalid expression\n"
+                  "st80v0.1> 42\nst80v0.1> Error: Invalid expression\nst80v0.1> 7\nst80v0.1> "},
         std::pair{"\n\n42+1\n", "st80v0.1> st80v0.1> st80v0.1> 43\nst80v0.1> "},
         std::pair{"", "st80v0.1> "},
     };
@@ -1047,8 +1049,8 @@ void collectsDuringReplWithoutLosingState() {
         "GcCounter replaceAndRead\n"
         "GcCounter replaceAndRead",
         "st80v0.1> Counter\nst80v0.1> value:\nst80v0.1> increment\nst80v0.1> nil\nst80v0.1> true\nst80v0.1> 42\n"
-        "st80v0.1> reader\nst80v0.1> nil\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
-        "st80v0.1> Fehler: Nachricht nicht verstanden: unknownDuringCollection:\nst80v0.1> 143\n"
+        "st80v0.1> reader\nst80v0.1> nil\nst80v0.1> Error: Invalid expression\n"
+        "st80v0.1> Error: Message not understood: unknownDuringCollection:\nst80v0.1> 143\n"
         "st80v0.1> replaceAndRead\nst80v0.1> 59\nst80v0.1> 100\nst80v0.1> ");
 
     if (heap.collectionCount() - before < 2) {
