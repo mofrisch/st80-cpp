@@ -6,58 +6,75 @@
 namespace st80 {
 namespace {
 
+constexpr unsigned int classPrimitive = 111;
+
+// An empty optional requests bytecode fallback. An engaged optional can hold an empty Oop.
+std::optional<Oop> tryPrimitive(const Heap& heap, unsigned int number, Oop receiver,
+                               std::span<const Oop> arguments) {
+    if (number == classPrimitive && arguments.empty()) {
+        return heap.classOf(receiver);
+    }
+    return std::nullopt;
+}
+
 Oop executeMethod(const Heap& heap, Oop method, std::span<const Oop> arguments) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
+
+    // Each invocation has its own operand stack. The program counter points to the next byte.
     std::vector<Oop> stack;
     std::size_t pc = 0;
 
-    const auto readLiteral = [&](const char* missingIndex) {
+    const auto readOperand = [&](std::span<const Oop> values, const char* missingIndex,
+                                 const char* invalidIndex) {
         if (pc == code.size()) {
             throw std::runtime_error(missingIndex);
         }
         const auto index = std::to_integer<std::size_t>(code[pc++]);
-        if (index >= literals.size()) {
-            throw std::runtime_error("Literal index out of range");
+        if (index >= values.size()) {
+            throw std::runtime_error(invalidIndex);
         }
-        return literals[index];
+        return values[index];
     };
 
     while (pc < code.size()) {
         const auto opcode = static_cast<Opcode>(code[pc++]);
         switch (opcode) {
         case Opcode::pushLiteral:
-            stack.push_back(readLiteral("PushLiteral requires a literal index"));
+            stack.push_back(readOperand(literals, "PushLiteral requires a literal index",
+                                        "Literal index out of range"));
             break;
-        case Opcode::pushArgument: {
-            if (pc == code.size()) {
-                throw std::runtime_error("PushArgument requires an argument index");
-            }
-            const auto index = std::to_integer<std::size_t>(code[pc++]);
-            if (index >= arguments.size()) {
-                throw std::runtime_error("Argument index out of range");
-            }
-            stack.push_back(arguments[index]);
+        case Opcode::pushArgument:
+            stack.push_back(readOperand(arguments, "PushArgument requires an argument index",
+                                        "Argument index out of range"));
             break;
-        }
         case Opcode::sendUnary:
         case Opcode::sendOne: {
             const bool unary = opcode == Opcode::sendUnary;
             const std::size_t argumentCount = unary ? 0 : 1;
-            const auto selector = readLiteral(unary ? "SendUnary requires a selector index"
-                                                    : "SendOne requires a selector index");
+            const auto selector = readOperand(literals,
+                unary ? "SendUnary requires a selector index" : "SendOne requires a selector index",
+                "Literal index out of range");
             if (stack.size() <= argumentCount) {
                 throw std::runtime_error(unary ? "SendUnary requires a receiver on the stack"
                                                : "SendOne requires a receiver and an argument on the stack");
             }
+
+            // At a send, the receiver is already on the stack immediately below its arguments.
             const auto receiverIndex = stack.size() - argumentCount - 1;
-            const auto target = heap.lookupMethod(heap.classOf(stack[receiverIndex]), selector);
+            const auto receiver = stack[receiverIndex];
+            const auto target = heap.lookupMethod(heap.classOf(receiver), selector);
             if (!target) {
                 throw std::runtime_error("Message not understood");
             }
-            const auto result = executeMethod(heap, *target, std::span{stack}.last(argumentCount));
+            const auto sendArguments = std::span<const Oop>{stack}.last(argumentCount);
+            const auto result = tryPrimitive(heap, heap.primitiveNumber(*target), receiver,
+                                             sendArguments);
+
+            // The argument view borrows the caller's stack. Run the fallback before shrinking it.
+            // Keeping the result in the receiver's slot preserves all older stack entries.
+            stack[receiverIndex] = result ? *result : executeMethod(heap, *target, sendArguments);
             stack.resize(receiverIndex + 1);
-            stack.back() = result;
             break;
         }
         case Opcode::returnTop:

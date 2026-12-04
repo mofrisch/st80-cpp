@@ -12,7 +12,7 @@ namespace st80 {
 
 class Heap;
 
-// Handles belong to their allocating heap. The default handle is empty.
+// An Oop is a one-based index into its owning heap. Zero is the empty handle.
 class Oop {
 public:
     constexpr Oop() = default;
@@ -32,17 +32,22 @@ public:
     Heap& operator=(const Heap&) = delete;
 
     [[nodiscard]] Oop newInstance(Oop klass, std::size_t fieldCount);
-    [[nodiscard]] Oop newCompiledMethod(
-        Oop klass, std::span<const Oop> literals, std::span<const std::byte> bytecodes);
+
+    // Copies the payload into the heap. Primitive number 0 denotes a bytecode-only method.
+    [[nodiscard]] Oop newCompiledMethod(Oop klass, std::span<const Oop> literals,
+        std::span<const std::byte> bytecodes, unsigned int primitiveNumber = 0);
+    [[nodiscard]] unsigned int primitiveNumber(Oop method) const;
 
     [[nodiscard]] Oop classOf(Oop object) const;
     // Allows classes to refer to each other during bootstrap.
     void setClass(Oop object, Oop klass);
 
+    // Replaces any method already installed for this class and selector.
     void installMethod(Oop klass, Oop selector, Oop method);
+    // Checks the given class only. The heap has no superclass lookup yet.
     [[nodiscard]] std::optional<Oop> lookupMethod(Oop klass, Oop selector) const;
 
-    // Views remain valid for the lifetime of the heap.
+    // These views remain valid until the heap is destroyed, even when it grows.
     [[nodiscard]] std::span<Oop> fields(Oop object);
     [[nodiscard]] std::span<const Oop> literals(Oop method) const;
     [[nodiscard]] std::span<const std::byte> bytecodes(Oop method) const;
@@ -50,9 +55,12 @@ public:
 private:
     enum class Format { instance, compiledMethod };
 
+    // Every block starts with this header, followed by Oop slots and then bytecodes.
+    // Slots hold instance fields or method literals. Align the header for the slots that follow.
     struct alignas(Oop) Header {
         Oop klass;
         Format format;
+        unsigned int primitiveNumber;
         std::size_t slotCount;
         std::size_t bytecodeCount;
     };
@@ -65,6 +73,7 @@ private:
     static std::span<Oop> slots(std::byte* storage);
     static std::span<std::byte> code(std::byte* storage);
 
+    // Each block has its own allocation, so growing the handle table leaves payloads in place.
     std::vector<std::unique_ptr<std::byte[]>> objects_;
     std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
 };

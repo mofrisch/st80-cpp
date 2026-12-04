@@ -4,6 +4,7 @@
 
 namespace st80 {
 
+// Indexed instructions take one operand byte immediately after the opcode.
 enum class Opcode : unsigned char {
     pushLiteral = 0x01, // Followed by one byte containing the zero-based literal index.
     returnTop = 0x02,  // Returns the object at the top of this invocation's stack.
@@ -12,6 +13,7 @@ enum class Opcode : unsigned char {
     pushArgument = 0x05 // Followed by a zero-based argument index.
 };
 
+// Runs the entry method's bytecodes with no arguments. Primitives are tried on message sends.
 // Throws std::runtime_error for malformed bytecode or a missing method.
 [[nodiscard]] Oop executeMethod(const Heap& heap, Oop method);
 

@@ -9,17 +9,22 @@
 namespace st80 {
 
 Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
-    objects_.push_back(allocate({klass, Format::instance, fieldCount, 0}));
+    objects_.push_back(allocate({klass, Format::instance, 0, fieldCount, 0}));
     return Oop(objects_.size());
 }
 
-Oop Heap::newCompiledMethod(
-    Oop klass, std::span<const Oop> literals, std::span<const std::byte> bytecodes) {
-    auto storage = allocate({klass, Format::compiledMethod, literals.size(), bytecodes.size()});
+Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
+    std::span<const std::byte> bytecodes, unsigned int primitiveNumber) {
+    auto storage = allocate(
+        {klass, Format::compiledMethod, primitiveNumber, literals.size(), bytecodes.size()});
     std::ranges::copy(literals, slots(storage.get()).begin());
     std::ranges::copy(bytecodes, code(storage.get()).begin());
     objects_.push_back(std::move(storage));
     return Oop(objects_.size());
+}
+
+unsigned int Heap::primitiveNumber(Oop method) const {
+    return header(block(method, Format::compiledMethod)).primitiveNumber;
 }
 
 Oop Heap::classOf(Oop object) const {
@@ -34,6 +39,7 @@ void Heap::setClass(Oop object, Oop klass) {
 }
 
 void Heap::installMethod(Oop klass, Oop selector, Oop method) {
+    // Resolve every handle before changing the method table. The selector is used by identity.
     static_cast<void>(block(klass, Format::instance));
     static_cast<void>(block(selector));
     static_cast<void>(block(method, Format::compiledMethod));
@@ -61,9 +67,12 @@ std::span<const std::byte> Heap::bytecodes(Oop method) const {
 }
 
 std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
+    // Bootstrap objects may have an empty class handle until their classes exist.
     if (metadata.klass != Oop{}) {
         static_cast<void>(block(metadata.klass));
     }
+
+    // Check the remaining capacity before multiplying the slot count or adding the byte counts.
     constexpr auto capacity = std::numeric_limits<std::size_t>::max() - sizeof(Header);
     if (metadata.bytecodeCount > capacity ||
         metadata.slotCount > (capacity - metadata.bytecodeCount) / sizeof(Oop)) {
@@ -72,6 +81,8 @@ std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
 
     const auto size = sizeof(Header) + metadata.slotCount * sizeof(Oop) + metadata.bytecodeCount;
     auto storage = std::make_unique_for_overwrite<std::byte[]>(size);
+
+    // Construct typed objects in the byte buffer and initialize every slot to an empty handle.
     std::construct_at(reinterpret_cast<Header*>(storage.get()), metadata);
     if (metadata.slotCount != 0) {
         new (storage.get() + sizeof(Header)) Oop[metadata.slotCount]{};
