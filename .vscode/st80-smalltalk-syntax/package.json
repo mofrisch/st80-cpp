@@ -2,7 +2,7 @@
     "name": "smalltalk-syntax",
     "displayName": "ST80 Bootstrap Smalltalk",
     "description": "TextMate syntax highlighting for st80-cpp bootstrap method files.",
-    "version": "0.0.4",
+    "version": "0.0.5",
     "publisher": "st80-cpp",
     "engines": {
         "vscode": "^1.82.0"

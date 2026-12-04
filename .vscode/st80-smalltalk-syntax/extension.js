@@ -3,7 +3,7 @@ const vscode = require("vscode");
 const language = "st80-smalltalk";
 const legend = new vscode.SemanticTokensLegend(["parameter", "variable"]);
 const reservedNames = new Set(["self", "super", "true", "false", "nil"]);
-const operandBoundaries = new Set([".", "^", ":=", "("]);
+const operandBoundaries = new Set([".", "^", ":=", "(", "["]);
 const identifier = /^[A-Za-z][A-Za-z0-9]*$/;
 // Keep strings, symbols and comments intact so their contents cannot become variable references.
 const tokens = /"[^"]*"?|#?'(?:''|[^'])*'?|\$[\s\S]|#[A-Za-z][A-Za-z0-9:]*|:=|[A-Za-z][A-Za-z0-9]*(?::(?![=]))?|\S/g;
