@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -142,6 +143,223 @@ void compilesGroupedAndChainedExpressions() {
             throw std::runtime_error("Wrong SmallInteger result for " + std::string{source});
         }
     }
+}
+
+void sendsCascadeMessagesToTheSameReceiver() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{"OrderedCollection new add: 2; add: 3; size", 2},
+        std::pair{"1 + 2 * 3; + 4", 7},
+        std::pair{"16r10 yourself + 2; quo: 3; - 1", 15},
+        std::pair{"OrderedCollection new add: ((Array new: 1) at: 1 put: 5; first); first", 5},
+        std::pair{"[ :input | (((input next) yourself; yourself) asciiValue * 100) + input next asciiValue ] "
+                  "value: (ReadStream on: 'AB')", 6566},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        const auto result = st80::executeMethod(heap, method);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("Wrong cascade result for " + std::string{source});
+        }
+    }
+
+    const auto [receiver, selector] = st80::loadBootstrapMethod(
+        heap, objects, "testCascade ^OrderedCollection new add: 42; add: 99; first");
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    if (heap.smallIntegerValue(st80::executeMethod(heap, caller)) != 42) {
+        throw std::runtime_error("A cascade in a loaded method must return the last message's result");
+    }
+}
+
+void compilesLiteralArraysWithStableIdentity() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto arrayClass = heap.findClass("Array").value();
+    const auto method = st80::compileBootstrapExpression(
+        heap, objects, "#(1 'can''t' $Z name (16r-FF \"keep nested literals together\" ()) nil #(#ready))");
+    const auto array = st80::executeMethod(heap, method);
+    if (heap.classOf(array) != arrayClass || heap.indexedSize(array) != 7 ||
+        !std::ranges::contains(heap.literals(method), array)) {
+        throw std::runtime_error("Expected the indexed Array to be a literal of the compiled method");
+    }
+    expectResult(heap, method, array, "Repeated evaluation must return the same literal Array");
+
+    const auto elements = heap.fields(array);
+    if (heap.smallIntegerValue(elements[0]) != 1 || heap.stringValue(elements[1]) != "can't" ||
+        elements[2] != heap.characterObject('Z').value() || elements[3] != heap.internSymbol("name") ||
+        elements[5] != heap.internSymbol("nil")) {
+        throw std::runtime_error("An Array literal must preserve its number, String, Character, and Symbol");
+    }
+    const auto nested = elements[4];
+    if (heap.classOf(nested) != arrayClass || heap.indexedSize(nested) != 2 ||
+        heap.smallIntegerValue(heap.fields(nested)[0]) != -255) {
+        throw std::runtime_error("Expected the nested Array to contain the signed radix integer");
+    }
+    const auto empty = heap.fields(nested)[1];
+    if (heap.classOf(empty) != arrayClass || heap.indexedSize(empty) != 0) {
+        throw std::runtime_error("Expected the nested empty Array literal");
+    }
+    const auto marked = elements[6];
+    if (heap.classOf(marked) != arrayClass || heap.indexedSize(marked) != 1 ||
+        heap.fields(marked)[0] != heap.internSymbol("ready")) {
+        throw std::runtime_error("Explicitly marked nested Array and Symbol literals must also work");
+    }
+
+    const auto [receiver, selector] = st80::loadBootstrapMethod(heap, objects, "testLiteralArray ^#(tag (2r101010))");
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    const auto methodArray = st80::executeMethod(heap, caller);
+    expectResult(heap, caller, methodArray, "A loaded method must reuse its literal Array on each send");
+    const auto methodElements = heap.fields(methodArray);
+    if (methodElements[0] != heap.internSymbol("tag") ||
+        heap.smallIntegerValue(heap.fields(methodElements[1])[0]) != 42) {
+        throw std::runtime_error("A loaded method must compile nested Array literals and their values");
+    }
+
+    std::string manyElements{"#("};
+    for (unsigned index = 0; index < 70; ++index) {
+        manyElements += "1 ";
+    }
+    manyElements += ")";
+    const auto many = st80::compileBootstrapExpression(heap, objects, manyElements);
+    if (heap.literals(many).size() != 1 || heap.indexedSize(st80::executeMethod(heap, many)) != 70) {
+        throw std::runtime_error("An Array's elements must not use separate compiled-method literal slots");
+    }
+}
+
+void compilesRadixIntegerLiterals() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{"2r101010", std::int64_t{42}},
+        std::pair{"16r-FF", std::int64_t{-255}},
+        std::pair{"36rZ", std::int64_t{35}},
+        std::pair{"16rFF+2r1", std::int64_t{256}},
+        std::pair{"16r7FFFFFFFFFFFFFFF", std::numeric_limits<std::int64_t>::max()},
+        std::pair{"16r-8000000000000000", std::numeric_limits<std::int64_t>::min()},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        const auto result = st80::executeMethod(heap, method);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("Wrong radix integer result for " + std::string{source});
+        }
+    }
+
+    const auto [receiver, selector] = st80::loadBootstrapMethod(heap, objects, "testRadix ^16r2A + 2r1");
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, selector}, sendUnaryAndReturn);
+    if (heap.smallIntegerValue(st80::executeMethod(heap, caller)) != 43) {
+        throw std::runtime_error("A loaded method must parse radix integers as ordinary numeric operands");
+    }
+}
+
+void rejectsMalformedExtendedBootstrapSyntax() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        "1; yourself",
+        "1 yourself;",
+        "1 yourself;; yourself",
+        "1 yourself; yourself yourself",
+        "#(1 (2 3)",
+        "#(1 $",
+        "#(1 #)",
+        "1r0",
+        "37r0",
+        "999999999999999999999999999999rF",
+        "2r102",
+        "16r",
+        "16r-",
+        "-16r-FF",
+        "16rff",
+        "16rG",
+        "16rFFFFFFFFFFFFFFFFF",
+        "16r8000000000000000",
+        "16r-8000000000000001",
+        "2r1.1",
+        "| x | x := 1. x +",
+        "1. . 2",
+    };
+    for (const auto* source : cases) {
+        try {
+            static_cast<void>(st80::compileBootstrapExpression(heap, objects, source));
+        } catch (const st80::BootstrapSourceError&) {
+            continue;
+        }
+        throw std::runtime_error("Expected extended syntax to be rejected for " + std::string{source});
+    }
+
+    const auto nested = std::string{"#("} + std::string(128, '(') + "0" + std::string(129, ')');
+    try {
+        static_cast<void>(st80::compileBootstrapExpression(heap, objects, nested));
+    } catch (const st80::BootstrapSourceError& error) {
+        if (std::string_view{error.what()} == "Array literal is nested too deeply") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected excessively nested Array syntax to be rejected");
+}
+
+void returnsTheReceiverAfterAnImplicitMethodReturn() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    st80::loadBootstrapClasses(heap, "Object subclass: #ImplicitExample instanceVariableNames: 'value'.");
+    const auto klass = heap.findClass("ImplicitExample").value();
+    const auto receiver = heap.instantiate(klass).value();
+    const auto literal = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto selector = st80::loadQualifiedBootstrapMethod(
+        heap, objects, "ImplicitExample>>storeExample: item value := item. value yourself");
+    const auto method = heap.lookupMethod(klass, selector).value();
+    if (heap.bytecodes(method).back() != std::byte{0x78}) {
+        throw std::runtime_error("Expected the Blue Book return-receiver opcode at the end of the method");
+    }
+    const auto caller = heap.newCompiledMethod({}, std::array{receiver, literal, selector}, sendOneAndReturn);
+    if (st80::executeMethod(heap, caller) != receiver) {
+        throw std::runtime_error("The method must return its receiver instead of the final expression");
+    }
+    if (heap.fields(receiver)[0] != literal) {
+        throw std::runtime_error("Statements must execute before the implicit receiver return");
+    }
+
+    const auto guard = st80::loadQualifiedBootstrapMethod(
+        heap, objects, "ImplicitExample>>valueIf: useValue (useValue == true) ifTrue: [ ^value ]");
+    const auto taken = heap.newCompiledMethod({}, std::array{receiver, objects.trueObject, guard}, sendOneAndReturn);
+    const auto skipped = heap.newCompiledMethod({}, std::array{receiver, objects.falseObject, guard}, sendOneAndReturn);
+    expectResult(heap, taken, literal, "An explicit return must take precedence over the implicit return");
+    expectResult(heap, skipped, receiver, "The untaken guard must reach the implicit return");
+
+    const auto emptySelector = st80::loadQualifiedBootstrapMethod(heap, objects, "ImplicitExample>>emptyExample");
+    const auto emptyCaller = heap.newCompiledMethod({}, std::array{receiver, emptySelector}, sendUnaryAndReturn);
+    expectResult(heap, emptyCaller, receiver, "An empty method must return its receiver");
+}
+
+void compilesMultipleStatementsAsOneReplInput() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr std::array cases{
+        std::pair{"1 + 2. 40 + 2", 42},
+        std::pair{"1 + 2. (42).", 42},
+        std::pair{"^42", 42},
+        std::pair{"| x | x := 6. x * 7.", 42},
+        std::pair{"| x | x ← 6. x * 7", 42},
+        std::pair{"| x | x := 41. x := x + 1", 42},
+        std::pair{"| x block | x := 7. block := [ x + 1 ]. x := 41. block value", 42},
+        std::pair{"| block | block := [ 6 * 7. \"comment after the period\" ]. block value", 42},
+        std::pair{"true ifTrue: [ 14. 15 ]. 40 + 2", 42},
+        std::pair{"true ifTrue: [ ^42 ]. 99", 42},
+        std::pair{"| x | x := '.;'. \"Do not read . or ; as syntax here.\" x size", 2},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto method = st80::compileBootstrapExpression(heap, objects, source);
+        const auto result = st80::executeMethod(heap, method);
+        if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expected) {
+            throw std::runtime_error("Wrong result for the final statement in " + std::string{source});
+        }
+    }
+    const auto trailingSpace = st80::compileBootstrapExpression(heap, objects, "1. $ ");
+    expectResult(heap, trailingSpace, heap.characterObject(' ').value(),
+                 "A Character literal must still consume trailing input whitespace");
 }
 
 void compilesComparisonsAndSingletons() {
@@ -317,6 +535,7 @@ void loadsFirstByteOfFromSmalltalkSource() {
 
 void compilesScannerIndexFromSource() {
     expectScannerByte("firstByteOf: input\n    ^ input byteAt: 2", 50);
+    expectScannerByte("firstByteOf: input\n    ^ input byteAt: 16r2", 50);
 }
 
 void rejectsInvalidBootstrapScannerSource() {
@@ -332,7 +551,7 @@ void rejectsInvalidBootstrapScannerSource() {
         std::pair{"firstByteOf: text\n    ^other byteAt: 1", expectedMethod},
         std::pair{"firstByteOf: text\n    ^text at: 1", expectedMethod},
         std::pair{"firstByteOf: text\n    ^text byteAt: nope", "Expected a decimal SmallInteger literal"},
-        std::pair{"firstByteOf: text\n    ^text byteAt: 1x", "Expected a decimal SmallInteger literal"},
+        std::pair{"firstByteOf: text\n    ^text byteAt: 1x", "Expected a complete SmallInteger literal"},
     };
 
     for (const auto& [source, expectedError] : invalidMethods) {
@@ -653,6 +872,10 @@ void runsSmalltalkReplUntilEof() {
                   "st80v0.1> nil\nst80v0.1> "},
         std::pair{"42-1\n-42--1\n1-1", "st80v0.1> 41\nst80v0.1> -41\nst80v0.1> 0\nst80v0.1> "},
         std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
+        std::pair{"| x | x := 3. x * 14.\n| x | x := 1. (x + .\n"
+                  "| x | x := #(16r2A). x first\nx\n4. 7",
+                  "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
+                  "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 7\nst80v0.1> "},
         std::pair{"\n\n42+1\n", "st80v0.1> st80v0.1> st80v0.1> 43\nst80v0.1> "},
         std::pair{"", "st80v0.1> "},
     };
@@ -794,21 +1017,20 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
         if (std::string_view{error.what()} == expected) {
             return;
         }
-        throw;
+        throw std::runtime_error("Wrong error for " + std::string{source} + "\nExpected " +
+                                 std::string{expected} + "\nGot " + error.what());
     }
     throw std::runtime_error("Expected the bootstrap compiler to reject the method");
 }
 
 void rejectsMalformedIfTrueNilGuard() {
     constexpr auto invalidGuard = "Expected (condition) ifTrue: [^expression]";
-    constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
+    constexpr auto invalidMethod = "Invalid bootstrap method";
     constexpr std::array cases{
         std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
         std::pair{"(byte ==) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
-        std::pair{"(byte == nil. ifTrue: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte == nil) ifFalse: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte == nil) ifTrue: ^byte", invalidGuard},
-        std::pair{"(byte == nil) ifTrue: [ byte ]. ^byte", invalidGuard},
+        std::pair{"(byte == nil. ifTrue: [ ^byte ]. ^byte", "Expected a closing parenthesis"},
+        std::pair{"(byte == nil) ifTrue: ^byte", "Expected a decimal SmallInteger literal"},
         std::pair{"(byte == nil) ifTrue: [ ^byte. ^byte", invalidGuard},
         std::pair{"(unknown == nil) ifTrue: [ ^byte ]. ^byte", invalidMethod},
         std::pair{"(byte == nil) ifTrue: [ ^unknown ]. ^byte", invalidMethod},
@@ -819,15 +1041,11 @@ void rejectsMalformedIfTrueNilGuard() {
 }
 
 void rejectsMalformedWhileTrueSource() {
-    constexpr auto invalidLoop = "Expected [condition] whileTrue: [statements]";
     constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
-    constexpr auto invalidMethod = "Expected a unary or one-argument bootstrap method with a return";
+    constexpr auto invalidMethod = "Invalid bootstrap method";
     constexpr std::array cases{
         std::pair{"[ = 120 ] whileTrue: []. ^byte", "Expected a decimal SmallInteger literal"},
-        std::pair{"[ byte + 120. ] whileTrue: []. ^byte", invalidLoop},
-        std::pair{"[ byte = 120", invalidLoop},
-        std::pair{"[ byte = 120 ] whileFalse: []. ^byte", invalidLoop},
-        std::pair{"[ byte = 120 ] whileTrue: input nextByte. ^byte", invalidLoop},
+        std::pair{"[ byte = 120", "Expected a period or closing bracket in block body"},
         std::pair{"[ unknown = 120 ] whileTrue: []. ^byte", invalidMethod},
         std::pair{"[ byte = nope ] whileTrue: []. ^byte", invalidMethod},
         std::pair{"[ byte = 9223372036854775808 ] whileTrue: []. ^byte", "SmallInteger literal out of range"},
@@ -900,7 +1118,7 @@ void compilesExtendedTemporaryAccess() {
 void rejectsInvalidBootstrapMethodSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    constexpr std::string_view expectedError = "Expected a unary or one-argument bootstrap method with a return";
+    constexpr std::string_view expectedError = "Invalid bootstrap method";
     constexpr std::array invalidMethods{
         "2byteFrom: input\n    ^input nextByte",
         "secondByteFrom input\n    ^input nextByte",
@@ -922,7 +1140,6 @@ void rejectsInvalidBootstrapMethodSource() {
         "runFrom: input\n    ^self writeString",
         "run\n    ^self writeString: missingText",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
-        "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
         "readByteFrom: input | byte | other := input nextByte. ^byte",
     };
@@ -1059,7 +1276,8 @@ void rejectsInvalidSuperAndKeywordSends() {
     expectInputMethodRejection("test ^super yourself", missingSuperclass);
     expectInputMethodRejection("Object>>test ^super yourself", missingSuperclass);
     expectInputMethodRejection("Integer>>test ^super unknown", "Expected a supported message after super");
-    expectInputMethodRejection("Object>>test ^self isKindOf", "Expected a unary or one-argument bootstrap method with a return");
+    expectInputMethodRejection("Integer>>test ^super yourself; yourself", "A cascade cannot send directly to super");
+    expectInputMethodRejection("Object>>test ^self isKindOf", "Invalid bootstrap method");
 }
 
 void comparesTwoTemporariesInAnIdentityGuard() {
@@ -1222,6 +1440,12 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsUnterminatedBootstrapStringLiteral", rejectsUnterminatedBootstrapStringLiteral},
         TestCase{"compilesSmallIntegerAddition", compilesSmallIntegerAddition},
         TestCase{"compilesGroupedAndChainedExpressions", compilesGroupedAndChainedExpressions},
+        TestCase{"sendsCascadeMessagesToTheSameReceiver", sendsCascadeMessagesToTheSameReceiver},
+        TestCase{"compilesLiteralArraysWithStableIdentity", compilesLiteralArraysWithStableIdentity},
+        TestCase{"compilesRadixIntegerLiterals", compilesRadixIntegerLiterals},
+        TestCase{"rejectsMalformedExtendedBootstrapSyntax", rejectsMalformedExtendedBootstrapSyntax},
+        TestCase{"returnsTheReceiverAfterAnImplicitMethodReturn", returnsTheReceiverAfterAnImplicitMethodReturn},
+        TestCase{"compilesMultipleStatementsAsOneReplInput", compilesMultipleStatementsAsOneReplInput},
         TestCase{"compilesComparisonsAndSingletons", compilesComparisonsAndSingletons},
         TestCase{"compilesIfTrueWithTrueReceiver", compilesIfTrueWithTrueReceiver},
         TestCase{"compilesIfTrueWithFalseReceiver", compilesIfTrueWithFalseReceiver},

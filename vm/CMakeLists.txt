@@ -25,6 +25,7 @@ configure_file(cmake/KernelMethods.hpp.in generated/KernelMethods.hpp @ONLY)
 add_library(st80_vm
     src/bootstrap.cpp
     src/bootstrap_compiler.cpp
+    src/bootstrap_literals.cpp
     src/heap.cpp
     src/interpreter.cpp
     src/primitives.cpp

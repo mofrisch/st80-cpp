@@ -74,7 +74,7 @@ void loadBootstrapClasses(Heap& heap, std::string_view source,
 [[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                                     std::string_view source);
 
-// Installs a unary or one-argument method with an optional primitive and bytecode body.
+// Installs a source method with an optional primitive declaration.
 [[nodiscard]] BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                   std::string_view source);
 
@@ -89,7 +89,7 @@ void loadBootstrapClasses(Heap& heap, std::string_view source,
 // Registers the selector before compiling the kernel, where methods may refer to later definitions.
 void declareQualifiedBootstrapMethod(Heap& heap, std::string_view source);
 
-// Compiles literals, parenthesized expressions, yourself, binary sends and inlined ifTrue:.
+// Compiles a REPL do-it and returns the value of its last statement when executed.
 // Throws BootstrapSourceError if the source cannot be compiled.
 [[nodiscard]] Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                              std::string_view source);
