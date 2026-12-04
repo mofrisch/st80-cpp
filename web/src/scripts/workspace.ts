@@ -72,14 +72,14 @@ function updateEditorState() {
   const position = selectionDirection === 'backward' ? selectionStart : selectionEnd;
   const lines = value.slice(0, position).split('\n');
   const column = Array.from(lines[lines.length - 1]).length + 1;
-  const scope = selectionStart === selectionEnd ? '' : 'Auswahl · ';
-  cursor.textContent = scope + 'Zeile ' + lines.length + ', Spalte ' + column;
+  const scope = selectionStart === selectionEnd ? '' : 'Selection · ';
+  cursor.textContent = scope + 'Line ' + lines.length + ', column ' + column;
   evaluate.setAttribute('aria-disabled', String(busy || sourceToEvaluate().trim() === ''));
 }
 
 function setBusy(next: boolean) {
   busy = next;
-  evaluateLabel.textContent = busy ? 'Wird ausgewertet …' : 'Auswerten';
+  evaluateLabel.textContent = busy ? 'Evaluating…' : 'Evaluate';
   results.setAttribute('aria-busy', String(busy));
   updateEditorState();
 }
@@ -88,9 +88,9 @@ function showResult(source: string, ok: boolean, text: string) {
   const entry = resultTemplate.content.cloneNode(true) as DocumentFragment;
   const label = entry.querySelector<HTMLElement>('[data-result-label]')!;
   const value = entry.querySelector<HTMLElement>('[data-result-value]')!;
-  label.textContent = ok ? 'Ergebnis' : 'Fehler';
+  label.textContent = ok ? 'Result' : 'Error';
   label.classList.toggle('error', !ok);
-  label.hidden = !ok && text.startsWith('Fehler: ');
+  label.hidden = !ok && text.startsWith('Error: ');
   value.classList.toggle('error', label.hidden);
   value.textContent = text;
   entry.querySelector<HTMLElement>('[data-result-source]')!.textContent = source;
@@ -108,7 +108,7 @@ async function evaluateSource() {
   }
 
   setBusy(true);
-  announcement.textContent = 'Wird ausgewertet.';
+  announcement.textContent = 'Evaluating.';
   try {
     const response = await fetch('/api/evaluate', {
       method: 'POST',
@@ -121,7 +121,7 @@ async function evaluateSource() {
     }
     showResult(source, response.ok && result.ok, result.text);
   } catch {
-    showResult(source, false, 'Die lokale VM ist nicht erreichbar.');
+    showResult(source, false, 'Could not reach the local VM.');
   } finally {
     setBusy(false);
   }
@@ -132,7 +132,7 @@ clear.addEventListener('click', () => {
   results.replaceChildren();
   emptyResult.hidden = false;
   clear.disabled = true;
-  announcement.textContent = 'Ergebnisse geleert.';
+  announcement.textContent = 'Results cleared.';
   editor.focus();
 });
 

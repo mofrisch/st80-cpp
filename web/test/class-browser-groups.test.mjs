@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classCategory, methodProtocol } from '../src/scripts/class-browser-groups.ts';
+import { classCategory, classTree, methodProtocol } from '../src/scripts/class-browser-groups.ts';
 
 test('uses the nearest classified superclass for classes from the live catalog', () => {
   const classes = new Map([
@@ -16,6 +16,40 @@ test('uses the nearest classified superclass for classes from the live catalog',
   assert.equal(classCategory(classes.get('Character'), classes), 'Text');
   assert.equal(classCategory(classes.get('RuntimeClass'), classes), 'Other');
   assert.equal(classCategory({ name: 'Orphan', superclass: 'Missing' }, classes), 'Other');
+});
+
+test('orders visible subclasses beneath their superclass with one level per link', () => {
+  const entries = [
+    { name: 'SmallInteger', superclass: 'Integer' },
+    { name: 'Integer', superclass: 'Number' },
+    { name: 'Object', superclass: null },
+    { name: 'Number', superclass: 'Object' },
+    { name: 'Float', superclass: 'Number' },
+    { name: 'Behavior', superclass: 'Object' },
+    { name: 'Independent', superclass: null },
+  ];
+  assert.deepEqual(classTree(entries), [
+    { name: 'Independent', depth: 0 },
+    { name: 'Object', depth: 0 },
+    { name: 'Behavior', depth: 1 },
+    { name: 'Number', depth: 1 },
+    { name: 'Float', depth: 2 },
+    { name: 'Integer', depth: 2 },
+    { name: 'SmallInteger', depth: 3 },
+  ]);
+});
+
+test('starts a branch at depth zero when its superclass is filtered out', () => {
+  const entries = [
+    { name: 'Object', superclass: null },
+    { name: 'SmallInteger', superclass: 'Integer' },
+    { name: 'RuntimeInteger', superclass: 'SmallInteger' },
+  ];
+  assert.deepEqual(classTree(entries), [
+    { name: 'Object', depth: 0 },
+    { name: 'SmallInteger', depth: 0 },
+    { name: 'RuntimeInteger', depth: 1 },
+  ]);
 });
 
 test('groups common method selectors and keeps unknown selectors visible', () => {

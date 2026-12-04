@@ -36,9 +36,10 @@ npm --prefix web ci
 npm --prefix web run dev
 ```
 
-Öffne [den Workspace](http://127.0.0.1:4321/). **Auswerten** oder
-**Strg/⌘ + Enter** führt die Auswahl aus. Ohne Auswahl wird der ganze Editor
-ausgewertet. Der Workspace behält Definitionen während der Sitzung im Speicher.
+Öffne [den Workspace](http://127.0.0.1:4321/). **Evaluate** oder **Ctrl/⌘ + Enter**
+führt die Auswahl aus. Ohne Auswahl wird der gesamte Editorinhalt ausgewertet.
+Ergebnisse und Fehler erscheinen unter **Results**. Der Workspace behält
+Definitionen während der Sitzung im Speicher.
 Nach 30 Minuten ohne Auswertung oder einem Serverneustart beginnt die nächste
 Auswertung mit einem frischen Heap.
 

@@ -1,9 +1,10 @@
-import { classCategory, methodProtocol, type ClassInfo, type Side } from './class-browser-groups';
+import { classCategory, classTree, methodProtocol, type ClassInfo, type Side } from './class-browser-groups';
 import { getSessionId } from './session';
 
 type MethodInfo = { selector: string; source: string | null };
 type Methods = Record<Side, MethodInfo[]>;
 type BrowserOperation = 'classes' | 'methods' | 'compile';
+type ListChoice = string | { name: string; depth: number };
 
 const allClasses = 'All classes';
 const allProtocols = 'All protocols';
@@ -149,10 +150,11 @@ function markSelection(list: HTMLUListElement, selected: string | undefined) {
   }
 }
 
-function renderChoices(list: HTMLUListElement, entries: string[], selected: string | undefined) {
+function renderChoices(list: HTMLUListElement, entries: readonly ListChoice[], selected: string | undefined) {
   const focused = list.contains(document.activeElement)
     ? (document.activeElement as HTMLButtonElement).dataset.name : undefined;
-  const items = entries.map((name) => {
+  const items = entries.map((entry) => {
+    const { name, depth } = typeof entry === 'string' ? { name: entry, depth: 0 } : entry;
     const item = document.createElement('li');
     item.setAttribute('role', 'presentation');
     const option = document.createElement('button');
@@ -162,6 +164,9 @@ function renderChoices(list: HTMLUListElement, entries: string[], selected: stri
     option.setAttribute('aria-disabled', String(busy));
     option.dataset.name = name;
     option.textContent = option.title = name;
+    if (depth > 0) {
+      option.style.setProperty('--class-depth', String(depth));
+    }
     item.append(option);
     return item;
   });
@@ -188,15 +193,12 @@ function renderCategories() {
 
 function renderClasses() {
   const query = classFilter.value.trim().toLowerCase();
-  const entries = [...classes.values()]
-    .filter((entry) => query
-      ? entry.name.toLowerCase().includes(query)
-      : activeCategory === allClasses || classCategory(entry, classes) === activeCategory)
-    .map(({ name }) => name)
-    .sort((a, b) => a.localeCompare(b, 'en'));
+  const entries = [...classes.values()].filter((entry) => query
+    ? entry.name.toLowerCase().includes(query)
+    : activeCategory === allClasses || classCategory(entry, classes) === activeCategory);
   classEmpty.hidden = entries.length !== 0;
   classEmpty.textContent = query ? 'No matching classes.' : 'No classes available.';
-  renderChoices(classList, entries, activeClass?.name);
+  renderChoices(classList, classTree(entries), activeClass?.name);
 }
 
 function renderClassDetails() {

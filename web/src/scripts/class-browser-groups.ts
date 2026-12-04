@@ -53,6 +53,31 @@ export function classCategory(entry: ClassInfo, classes: ReadonlyMap<string, Cla
   return 'Other';
 }
 
+export function classTree(entries: readonly ClassInfo[]): { name: string; depth: number }[] {
+  const visible = new Set(entries.map(({ name }) => name));
+  const children = new Map<string | null, string[]>();
+  const alphabetical = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  for (const { name, superclass } of alphabetical) {
+    const parent = superclass !== null && visible.has(superclass) ? superclass : null;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(name);
+    children.set(parent, siblings);
+  }
+
+  const pending = (children.get(null) ?? []).map((name) => ({ name, depth: 0 })).reverse();
+  const rows: { name: string; depth: number }[] = [];
+  while (pending.length) {
+    const row = pending.pop()!;
+    rows.push(row);
+    const subclasses = children.get(row.name) ?? [];
+    // Push siblings in reverse so the traversal displays them alphabetically.
+    for (let index = subclasses.length - 1; index >= 0; index--) {
+      pending.push({ name: subclasses[index], depth: row.depth + 1 });
+    }
+  }
+  return rows;
+}
+
 const arithmetic = new Set([
   '+', '-', '*', '/', '//', '\\\\', 'abs', 'ceiling', 'floor', 'gcd:', 'lcm:', 'negated',
   'quo:', 'reciprocal', 'rem:', 'roundTo:', 'rounded', 'squared', 'sqrt', 'truncated',

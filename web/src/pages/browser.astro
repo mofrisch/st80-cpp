@@ -4,15 +4,15 @@ import '../styles/class-browser.css';
 ---
 
 <Workbench tool="Class Browser">
-  <main class="shell browser-shell">
-    <div class="class-browser">
-      <header class="browser-title-bar">
+  <main class="shell workbench-shell">
+    <div class="workbench-window">
+      <header class="workbench-title-bar browser-title-bar">
         <h1>Class Browser</h1>
         <div class="browser-search">
           <label class="visually-hidden" for="class-filter">Search classes</label>
           <input type="search" id="class-filter" placeholder="Search classes" autocomplete="off" />
         </div>
-        <button type="button" class="browser-action" id="browser-refresh">Refresh</button>
+        <button type="button" class="workbench-action" id="browser-refresh">Refresh</button>
       </header>
 
       <div class="browser-panes">
@@ -54,14 +54,14 @@ import '../styles/class-browser.css';
       </div>
 
       <section class="browser-source" aria-labelledby="browser-source-title">
-        <div class="browser-source-bar">
+        <div class="workbench-toolbar browser-source-bar">
           <h2 id="browser-source-title">Source code</h2>
           <p id="method-name" class="browser-method-name" hidden></p>
           <div class="browser-class-detail" id="class-detail" hidden>
             <span class="visually-hidden" id="class-name"></span>
             <button type="button" class="browser-superclass" id="open-superclass" hidden></button>
           </div>
-          <button type="button" class="browser-action browser-save" id="browser-save" aria-keyshortcuts="Control+S Meta+S" disabled>
+          <button type="button" class="workbench-action browser-save" id="browser-save" aria-keyshortcuts="Control+S Meta+S" disabled>
             Save
           </button>
         </div>

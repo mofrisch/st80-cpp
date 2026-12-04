@@ -53,12 +53,14 @@ test('evaluates multiline source and preserves isolated Workspace heaps', async 
     { ok: true, text: 'value:' });
   assert.deepEqual(await evaluate("WorkspaceCounter compile: 'increment value := value + 1. ^value'"),
     { ok: true, text: 'increment' });
-  assert.deepEqual(await evaluate('1 +'), { ok: false, text: 'Fehler: Ungültiger Ausdruck' });
+  assert.deepEqual(await evaluate('1 +'), { ok: false, text: 'Error: Invalid expression' });
   assert.deepEqual(await evaluate('42 unbekannt: 1'),
-    { ok: false, text: 'Fehler: Nachricht nicht verstanden: unbekannt:' });
+    { ok: false, text: 'Error: Message not understood: unbekannt:' });
+  assert.deepEqual(await evaluate("42 error: 'Grüße\nSmalltalk'"),
+    { ok: false, text: 'Error: Grüße\nSmalltalk' });
   const runtimeError = await evaluate('^self');
   assert.equal(runtimeError.ok, false);
-  assert.match(runtimeError.text, /^Fehler: /);
+  assert.match(runtimeError.text, /^Error: /);
   assert.deepEqual(await evaluate('WorkspaceCounter new value: 41; increment'), { ok: true, text: '42' });
   assert.deepEqual(await evaluate('Smalltalk includesKey: #WorkspaceCounter', randomUUID()),
     { ok: true, text: 'false' });
@@ -68,12 +70,16 @@ test('rejects invalid requests without interfering with a local Workspace', asyn
   const origin = await startWorkspace(t);
   const sessionId = randomUUID();
   const foreign = await requestEvaluation(origin, sessionId, '1 + 2', 'http://example.test');
-  assert.equal(foreign.ok, false);
-  assert.equal((await foreign.json()).ok, false);
+  assert.equal(foreign.status, 403);
+  assert.deepEqual(await foreign.json(), { ok: false, text: 'Only local requests are supported.' });
+
+  const empty = await requestEvaluation(origin, sessionId, ' ');
+  assert.equal(empty.status, 400);
+  assert.deepEqual(await empty.json(), { ok: false, text: 'Evaluation requires a Workspace and Smalltalk source.' });
 
   const oversized = await requestEvaluation(origin, sessionId, 'ä'.repeat(32_769));
   assert.equal(oversized.status, 413);
-  assert.deepEqual(await oversized.json(), { ok: false, text: 'Der Smalltalk-Quelltext ist zu lang.' });
+  assert.deepEqual(await oversized.json(), { ok: false, text: 'The Smalltalk source is too long.' });
 
   const oversizedMethod = await post(origin, '/api/browser/compile', {
     sessionId, className: 'Object', side: 'instance', selector: 'yourself', source: 'ä'.repeat(32_769),
@@ -92,21 +98,18 @@ test('rejects invalid requests without interfering with a local Workspace', asyn
   assert.deepEqual(await invalidMethod.json(), { ok: false, text: 'Select a method on the instance or class side.' });
 });
 
-test('reports startup failures in each tool’s language', async (t) => {
+test('reports startup failures in English for each tool', async (t) => {
   const directory = fileURLToPath(new URL('../server/', import.meta.url));
   const origin = await startWorkspace(t, directory);
   const sessionId = randomUUID();
+  const failure = { ok: false, text: 'Could not start the VM. Build st80 with CMake in build/vm or set ST80_VM.' };
   const browser = await post(origin, '/api/browser/classes', { sessionId });
   assert.equal(browser.status, 503);
-  assert.deepEqual(await browser.json(), {
-    ok: false, text: 'Could not start the VM. Build st80 with CMake in build/vm or set ST80_VM.',
-  });
+  assert.deepEqual(await browser.json(), failure);
 
   const workspace = await requestEvaluation(origin, sessionId, '1 + 2');
   assert.equal(workspace.status, 503);
-  assert.deepEqual(await workspace.json(), {
-    ok: false, text: 'Die VM konnte nicht starten. Baue st80 mit CMake in build/vm oder setze ST80_VM.',
-  });
+  assert.deepEqual(await workspace.json(), failure);
 });
 
 test('browses and replaces methods on the same live image as the Workspace', async (t) => {

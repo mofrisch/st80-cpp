@@ -18,10 +18,9 @@ const operationsByPath = new Map([
 ]);
 
 class RequestError extends Error {
-  constructor(status, text, workspaceText = text) {
+  constructor(status, text) {
     super(text);
     this.status = status;
-    this.workspaceText = workspaceText;
   }
 }
 
@@ -37,8 +36,7 @@ class WorkspaceSession {
     this.#process = spawn(executable, ['--workspace'], { stdio: ['pipe', 'pipe', 'ignore'] });
     this.#process.once('error', () => {
       this.close(new RequestError(503,
-        'Could not start the VM. Build st80 with CMake in build/vm or set ST80_VM.',
-        'Die VM konnte nicht starten. Baue st80 mit CMake in build/vm oder setze ST80_VM.'));
+        'Could not start the VM. Build st80 with CMake in build/vm or set ST80_VM.'));
     });
     this.#process.once('close', () => this.close());
     this.#process.stdin.on('error', () => this.close());
@@ -48,8 +46,7 @@ class WorkspaceSession {
 
   send(operation, payload) {
     if (this.#pending) {
-      throw new RequestError(409, 'An evaluation is already running in this Workspace.',
-        'In diesem Workspace läuft bereits eine Auswertung.');
+      throw new RequestError(409, 'An evaluation is already running in this Workspace.');
     }
 
     clearTimeout(this.#idleTimer);
@@ -58,8 +55,7 @@ class WorkspaceSession {
     const header = Buffer.from(`${command}${payload.length}\n`);
     return new Promise((resolveResult, reject) => {
       const timer = setTimeout(() => {
-        this.close(new RequestError(504, 'The request timed out. The VM session has ended.',
-          'Die Auswertung dauerte zu lange. Die VM-Sitzung wurde beendet.'));
+        this.close(new RequestError(504, 'The request timed out. The VM session has ended.'));
       }, 10_000).unref();
       this.#pending = { resolveResult, reject, timer, header: '', chunks: [], received: 0 };
       this.#process.stdin.write(Buffer.concat([header, payload]));
@@ -89,9 +85,7 @@ class WorkspaceSession {
 
       const header = /^(ok|error) ([0-9]+)$/.exec(pending.header);
       if (!header || Number(header[2]) > maxResultBytes) {
-        this.close(new RequestError(502,
-          'The VM returned an invalid response. Rebuild st80 if needed.',
-          'Die VM hat kein gültiges Workspace-Ergebnis geliefert. Baue st80 bei Bedarf neu.'));
+        this.close(new RequestError(502, 'The VM returned an invalid response. Rebuild st80 if needed.'));
         return;
       }
 
@@ -117,8 +111,7 @@ class WorkspaceSession {
     }
   }
 
-  close(error = new RequestError(502, 'The VM session has ended. The next request will start a new one.',
-    'Die VM-Sitzung wurde beendet. Die nächste Auswertung startet eine neue.')) {
+  close(error = new RequestError(502, 'The VM session has ended. The next request will start a new one.')) {
     if (this.#closed) {
       return;
     }
@@ -146,7 +139,7 @@ function isLocalRequest(request) {
 
 async function readRequest(operation, request) {
   if (request.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
-    throw new RequestError(415, 'The request must use JSON.', 'Die Auswertung erwartet eine JSON-Anfrage.');
+    throw new RequestError(415, 'The request must use JSON.');
   }
 
   const chunks = [];
@@ -155,7 +148,7 @@ async function readRequest(operation, request) {
     length += chunk.length;
     if (length > maxRequestBytes) {
       request.resume();
-      throw new RequestError(413, 'The Smalltalk source is too long.', 'Der Smalltalk-Quelltext ist zu lang.');
+      throw new RequestError(413, 'The Smalltalk source is too long.');
     }
     chunks.push(chunk);
   }
@@ -164,15 +157,13 @@ async function readRequest(operation, request) {
   try {
     data = JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
   } catch {
-    throw new RequestError(400, 'The request contains invalid JSON.',
-      'Die Auswertungsanfrage enthält kein gültiges JSON.');
+    throw new RequestError(400, 'The request contains invalid JSON.');
   }
 
   const hasSession = typeof data?.sessionId === 'string' && sessionIdPattern.test(data.sessionId);
   if (operation === 'evaluate') {
     if (!hasSession || typeof data.source !== 'string' || !data.source.trim()) {
-      throw new RequestError(400, 'Evaluation requires a Workspace and Smalltalk source.',
-        'Die Auswertung braucht einen Workspace und Smalltalk-Quelltext.');
+      throw new RequestError(400, 'Evaluation requires a Workspace and Smalltalk source.');
     }
   } else if (!hasSession) {
     throw new RequestError(400, 'The request requires a Workspace session.');
@@ -187,7 +178,7 @@ function isFrameField(value) {
 
 function encodePayload(text) {
   if (Buffer.byteLength(text) > maxPayloadBytes) {
-    throw new RequestError(413, 'The Smalltalk source is too long.', 'Der Smalltalk-Quelltext ist zu lang.');
+    throw new RequestError(413, 'The Smalltalk source is too long.');
   }
   return Buffer.from(text);
 }
@@ -251,25 +242,23 @@ export function createWorkspaceBridge({ executable = process.env.ST80_VM || defa
   async function handleRequest(operation, request, response) {
     try {
       if (!isLocalRequest(request)) {
-        throw new RequestError(403, 'Only local requests are supported.',
-          'Die Workspace-Auswertung ist nur lokal verfügbar.');
+        throw new RequestError(403, 'Only local requests are supported.');
       }
       if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST');
-        throw new RequestError(405, 'Use POST for this request.', 'Die Auswertung erwartet eine POST-Anfrage.');
+        throw new RequestError(405, 'Use POST for this request.');
       }
 
       const data = await readRequest(operation, request);
       const sessionId = data.sessionId.toLowerCase();
       const payload = requestPayload(operation, data);
       if (closed) {
-        throw new RequestError(503, 'The VM bridge has shut down.', 'Die Workspace-Auswertung wurde beendet.');
+        throw new RequestError(503, 'The VM bridge has shut down.');
       }
       let session = sessions.get(sessionId);
       if (!session) {
         if (sessions.size >= maxSessions) {
-          throw new RequestError(503, 'Too many Smalltalk sessions are open.',
-            'Es sind zu viele Smalltalk-Sitzungen geöffnet.');
+          throw new RequestError(503, 'Too many Smalltalk sessions are open.');
         }
         session = new WorkspaceSession(vmExecutable, () => sessions.delete(sessionId));
         sessions.set(sessionId, session);
@@ -280,10 +269,9 @@ export function createWorkspaceBridge({ executable = process.env.ST80_VM || defa
       }
     } catch (error) {
       if (!response.destroyed) {
-        const failure = error instanceof RequestError ? error : new RequestError(
-          500, 'The VM request could not be completed.', 'Die VM-Auswertung konnte nicht abgeschlossen werden.');
-        const text = operation === 'evaluate' ? failure.workspaceText : failure.message;
-        sendJson(response, failure.status, { ok: false, text });
+        const status = error instanceof RequestError ? error.status : 500;
+        const text = error instanceof RequestError ? error.message : 'The VM request could not be completed.';
+        sendJson(response, status, { ok: false, text });
       }
     }
   }

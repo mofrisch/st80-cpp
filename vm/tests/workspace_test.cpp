@@ -87,13 +87,46 @@ void recoversFromEvaluationAndPrintingErrors() {
     static_cast<void>(st80::loadQualifiedBootstrapMethod(heap, objects, method));
 
     expectOutput(heap, objects, frame("", "1 +") + frame("", "42 missingSelector: 1") +
+                     frame("", "Object new error: 'Grüße aus Smalltalk'") +
+                     frame("", "'Fehler: Ungültiger Ausdruck'") +
                      frame("", "SmallInteger compile: 'printString ^nil'") +
                      frame("", "1 + 2") + frame("", "'still running'"),
-                 frame("error", "Fehler: Ungültiger Ausdruck") +
-                     frame("error", "Fehler: Nachricht nicht verstanden: missingSelector:") +
+                 frame("error", "Error: Invalid expression") +
+                     frame("error", "Error: Message not understood: missingSelector:") +
+                     frame("error", "Error: Grüße aus Smalltalk") +
+                     frame("ok", "'Fehler: Ungültiger Ausdruck'") +
                      frame("ok", "printString") +
-                     frame("error", "Fehler: printString did not return a String") +
+                     frame("error", "Error: printString did not return a String") +
                      frame("ok", "'still running'"));
+}
+
+void translatesClassAndCompilerDiagnostics() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    expectOutput(heap, objects, frame("", "SmallInteger compile: 'example ^'") +
+                     frame("", "SmallInteger compile: 42") +
+                     frame("", "Object subclass: #SmallInteger instanceVariableNames: ''") +
+                     frame("", "Object subclass: 42 instanceVariableNames: ''") +
+                     frame("", "Object subclass: #Example instanceVariableNames: 42") +
+                     frame("", "Object subclass: #lowercase instanceVariableNames: ''"),
+                 frame("error", "Error: Invalid method: Invalid bootstrap method") +
+                     frame("error", "Error: Source code must be a String") +
+                     frame("error", "Error: The global name is already in use") +
+                     frame("error", "Error: Class name must be a Symbol") +
+                     frame("error", "Error: Instance variable names must be a String") +
+                     frame("error", "Error: Invalid class definition: Expected an uppercase class name"));
+}
+
+void preservesCustomizedErrorPrinters() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "InvalidExpression>>printString ^'Benutzerdefinierter Hinweis'"));
+    static_cast<void>(st80::loadQualifiedBootstrapMethod(
+        heap, objects, "EvaluationError>>printString ^'Benutzerdefinierter Fehler'"));
+    expectOutput(heap, objects, frame("", "1 +") + frame("", "42 missingSelector: 1"),
+                 frame("error", "Benutzerdefinierter Hinweis") +
+                     frame("error", "Benutzerdefinierter Fehler"));
 }
 
 void reportsAnEmptyEvaluationHandleAsAnError() {
@@ -104,7 +137,7 @@ void reportsAnEmptyEvaluationHandleAsAnError() {
     const auto method = heap.newCompiledMethod({}, std::array{Oop{}}, code);
     heap.installMethod(objects.stringClass, objects.evaluateSelector, method);
 
-    expectOutput(heap, objects, frame("", "1"), frame("error", "Fehler: Der Ausdruck hat keinen Wert geliefert"));
+    expectOutput(heap, objects, frame("", "1"), frame("error", "Error: The expression did not return a value"));
 }
 
 void browsesAndCompilesMethodsWithAndWithoutSource() {
@@ -175,6 +208,8 @@ int main(int argc, char* argv[]) {
         TestCase{"keepsMultilineUtf8AndMaximumSizedRequestsFramed", keepsMultilineUtf8AndMaximumSizedRequestsFramed},
         TestCase{"rejectsMalformedTransportWithoutWritingAResponse", rejectsMalformedTransportWithoutWritingAResponse},
         TestCase{"recoversFromEvaluationAndPrintingErrors", recoversFromEvaluationAndPrintingErrors},
+        TestCase{"translatesClassAndCompilerDiagnostics", translatesClassAndCompilerDiagnostics},
+        TestCase{"preservesCustomizedErrorPrinters", preservesCustomizedErrorPrinters},
         TestCase{"reportsAnEmptyEvaluationHandleAsAnError", reportsAnEmptyEvaluationHandleAsAnError},
         TestCase{"browsesAndCompilesMethodsWithAndWithoutSource", browsesAndCompilesMethodsWithAndWithoutSource},
         TestCase{"recoversFromInvalidBrowserRequests", recoversFromInvalidBrowserRequests},
