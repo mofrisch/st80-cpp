@@ -259,6 +259,15 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
         text.remove_prefix(literal.size());
         emitIntegerLiteral(literal);
     };
+    const auto emitAddition = [&](std::string_view& text) {
+        const auto selector = objectLiteral(objects.additionSelector);
+        emitNextInteger(text);
+        emitSend(bytecodes, selector, 1);
+    };
+    const auto emitNextPutByte = [&](std::string_view& text) {
+        emitLocal(readIdentifier(text));
+        emitSend(bytecodes, objectLiteral(objects.nextPutByteSelector), 1);
+    };
     const auto emitExpression = [&](std::string_view& text, std::string_view name) {
         if (name.empty()) {
             if (text.empty()) {
@@ -267,12 +276,15 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
             emitNextInteger(text);
         } else if (name == "self") {
             bytecodes.push_back(encode(Opcode::pushReceiver));
+            if (consumePrefix(text, "+")) {
+                emitAddition(text);
+                return;
+            }
             const auto selector = readIdentifier(text);
             if (selector == "contents") {
                 emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
             } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
-                emitLocal(readIdentifier(text));
-                emitSend(bytecodes, objectLiteral(objects.nextPutByteSelector), 1);
+                emitNextPutByte(text);
             } else {
                 throw std::runtime_error(invalidMethod);
             }
@@ -286,15 +298,15 @@ Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::str
             } else if (selector == "byteAt" && consumePrefix(text, ":")) {
                 emitLocal(readIdentifier(text));
                 emitSend(bytecodes, objectLiteral(objects.byteAtSelector), 1);
+            } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
+                emitNextPutByte(text);
             } else if (!selector.empty()) {
                 throw std::runtime_error(invalidMethod);
             }
         } else {
             emitLocal(name);
             if (consumePrefix(text, "+")) {
-                const auto selector = objectLiteral(objects.additionSelector);
-                emitNextInteger(text);
-                emitSend(bytecodes, selector, 1);
+                emitAddition(text);
             }
         }
     };

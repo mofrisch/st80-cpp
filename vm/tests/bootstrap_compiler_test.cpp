@@ -346,6 +346,41 @@ void loadsWriteStringFromSmalltalkSource() {
     }
 }
 
+void loadsPrintDigitOnFromSmalltalkSource() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto selector = st80::loadBootstrapMethod(heap, objects, objects.smallIntegerClass,
+                                                   readSmalltalkSource(ST80_PRINT_DIGIT_SOURCE_PATH));
+    const auto method = heap.lookupMethod(objects.smallIntegerClass, selector);
+    constexpr std::array bytecodes{
+        std::byte{0x70}, std::byte{0x22}, std::byte{0xE1}, std::byte{0x69}, // Compute and store the digit byte.
+        std::byte{0x10}, std::byte{0x11}, std::byte{0xE3}, std::byte{0x7C}, // Send nextPutByte: to the argument.
+    };
+    if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+        throw std::runtime_error("Expected the Blue Book bytecodes for printDigitOn: on SmallInteger");
+    }
+
+    constexpr std::array cases{
+        std::pair{"1 + 2", "3"},
+        std::pair{"0", "0"},
+        std::pair{"9", "9"},
+    };
+    for (const auto& [source, expected] : cases) {
+        const auto expression = st80::compileBootstrapExpression(heap, objects, source);
+        const auto number = st80::executeMethod(heap, expression);
+        const auto buffer = heap.newByteWriteBuffer(objects.byteWriteBufferClass, objects.stringClass);
+        const auto print = heap.newCompiledMethod({}, std::array{number, buffer, selector}, sendOneAndReturn);
+        static_cast<void>(st80::executeMethod(heap, print));
+
+        const auto contents = heap.newCompiledMethod(
+            {}, std::array{buffer, objects.contentsSelector}, sendUnaryAndReturn);
+        const auto result = st80::executeMethod(heap, contents);
+        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != expected) {
+            throw std::runtime_error("printDigitOn: must write the decimal digit for " + std::string{source});
+        }
+    }
+}
+
 constexpr std::string_view loopMethodStart = "skipXsFrom: input | byte | byte := input nextByte. ";
 constexpr std::array readIntoByte{pushFirstArgument, sendUnary, std::byte{0x69}};
 constexpr std::array returnByte{std::byte{0x11}, returnTop};
@@ -575,6 +610,8 @@ void rejectsInvalidBootstrapMethodSource() {
         "readLineFrom: input\n    ^self nextPutByte: missingTemporary",
         "writeString: text\n    ^text byteAt",
         "writeString: text\n    ^text byteAt: missingIndex",
+        "printDigitOn: stream\n    ^stream nextPutByte",
+        "printDigitOn: stream\n    ^stream nextPutByte: missingByte",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
@@ -638,6 +675,7 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsReadByteFromSmalltalkSource", loadsReadByteFromSmalltalkSource},
         TestCase{"loadsReadLineFromSmalltalkSource", loadsReadLineFromSmalltalkSource},
         TestCase{"loadsWriteStringFromSmalltalkSource", loadsWriteStringFromSmalltalkSource},
+        TestCase{"loadsPrintDigitOnFromSmalltalkSource", loadsPrintDigitOnFromSmalltalkSource},
         TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},
         TestCase{"compilesIfTrueNilGuardInsideWhileTrue", compilesIfTrueNilGuardInsideWhileTrue},
         TestCase{"compilesIfTrueNilGuardWithExtendedSends", compilesIfTrueNilGuardWithExtendedSends},
