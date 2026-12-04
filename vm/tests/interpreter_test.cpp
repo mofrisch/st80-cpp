@@ -87,6 +87,21 @@ void discardsOnlyTopValue() {
     expectResult(heap, method, first, "PopTop must leave the preceding value on the stack");
 }
 
+void duplicatesTopLiteralByIdentity() {
+    Heap heap;
+    const auto literal = heap.newInstance({}, 0);
+    const std::array literals{literal};
+    constexpr std::array returnOriginal{
+        std::byte{0x20}, std::byte{0x88}, std::byte{0x87}, std::byte{0x7C},
+    };
+    constexpr std::array returnCopy{std::byte{0x20}, std::byte{0x88}, std::byte{0x7C}};
+
+    const auto originalMethod = heap.newCompiledMethod({}, literals, returnOriginal);
+    const auto copyMethod = heap.newCompiledMethod({}, literals, returnCopy);
+    expectResult(heap, originalMethod, literal, "Popping the duplicate must leave the original literal");
+    expectResult(heap, copyMethod, literal, "The duplicate must be the same Oop as the literal");
+}
+
 void jumpsOnlyForFalse() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -213,6 +228,7 @@ void rejectsInvalidEntryBytecode() {
     expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
     expectFailure(heap, returnFirstField, "PushField requires a receiver");
     expectFailure(heap, std::array{popTop}, "PopTop requires a value on the stack");
+    expectFailure(heap, std::array{std::byte{0x88}}, "DuplicateTop requires a value on the stack");
     expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
     expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
     expectFailure(heap, std::array{literalAt(0)}, "Method ended without ReturnTop", literals);
@@ -478,6 +494,7 @@ int main(int argc, char* argv[]) {
         TestCase{"returnsSmallIntegerFromBlueBookLiteralBytecode", returnsSmallIntegerFromBlueBookLiteralBytecode},
         TestCase{"returnsTopLiteral", returnsTopLiteral},
         TestCase{"discardsOnlyTopValue", discardsOnlyTopValue},
+        TestCase{"duplicatesTopLiteralByIdentity", duplicatesTopLiteralByIdentity},
         TestCase{"jumpsOnlyForFalse", jumpsOnlyForFalse},
         TestCase{"jumpsWithLongConditionalOffset", jumpsWithLongConditionalOffset},
         TestCase{"consumesConditionalJumpOperand", consumesConditionalJumpOperand},

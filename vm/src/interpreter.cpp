@@ -181,6 +181,14 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             }
             stack.pop_back();
             break;
+        case Opcode::duplicateTop: {
+            if (stack.empty()) {
+                throw std::runtime_error("DuplicateTop requires a value on the stack");
+            }
+            const auto top = stack.back();
+            stack.push_back(top);
+            break;
+        }
         case Opcode::returnTop:
             if (stack.empty()) {
                 throw std::runtime_error("ReturnTop requires a value on the stack");
