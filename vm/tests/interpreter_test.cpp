@@ -1,3 +1,4 @@
+#include "bootstrap.hpp"
 #include "interpreter.hpp"
 #include "test_runner.hpp"
 
@@ -128,6 +129,16 @@ void yourselfReturnsEachReceiver() {
     }
 }
 
+void bootstrapsSmallIntegerYourself() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto integer = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{integer, objects.yourselfSelector}, sendUnaryAndReturn);
+
+    expectResult(heap, caller, integer, "42 yourself must return the original Oop");
+}
+
 void valueReturnsEachReceiversFirstField() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
@@ -253,6 +264,7 @@ int main(int argc, char* argv[]) {
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
         TestCase{"yourselfReturnsEachReceiver", yourselfReturnsEachReceiver},
+        TestCase{"bootstrapsSmallIntegerYourself", bootstrapsSmallIntegerYourself},
         TestCase{"valueReturnsEachReceiversFirstField", valueReturnsEachReceiversFirstField},
         TestCase{"rejectsInvalidFieldAccess", rejectsInvalidFieldAccess},
         TestCase{"passesArgumentToBytecode", passesArgumentToBytecode},
