@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -40,20 +41,21 @@ void emitPushLiteral(std::vector<std::byte>& bytecodes, unsigned index) {
     }
 }
 
-void emitSendOne(std::vector<std::byte>& bytecodes, unsigned selectorIndex) {
+void emitSend(std::vector<std::byte>& bytecodes, unsigned selectorIndex, unsigned argumentCount) {
     if (selectorIndex < 16) {
-        bytecodes.push_back(encode(Opcode::sendOne, selectorIndex));
+        bytecodes.push_back(encode(Opcode::sendUnary, (argumentCount << 4) | selectorIndex));
     } else if (selectorIndex < 32) {
         bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedSend),
-                                           static_cast<std::byte>(0x20 | selectorIndex)});
+                                           static_cast<std::byte>((argumentCount << 5) | selectorIndex)});
     } else {
-        bytecodes.insert(bytecodes.end(), {encode(Opcode::doubleExtendedSend), std::byte{1},
+        bytecodes.insert(bytecodes.end(), {encode(Opcode::doubleExtendedSend),
+                                           static_cast<std::byte>(argumentCount),
                                            static_cast<std::byte>(selectorIndex)});
     }
 }
 
 void closeWhileTrueLoop(std::vector<std::byte>& bytecodes, std::size_t conditionStart,
-                        std::size_t exitJump) {
+                        std::optional<std::size_t> exitJump) {
     constexpr std::size_t jumpSize = 2;
     constexpr std::size_t longJumpBias = 4 * 256;
     const auto loopEnd = bytecodes.size() + jumpSize;
@@ -63,9 +65,11 @@ void closeWhileTrueLoop(std::vector<std::byte>& bytecodes, std::size_t condition
     }
 
     // Both displacements start after their operands. The forward jump skips the back edge too.
-    const auto exitDistance = loopEnd - (exitJump + jumpSize);
-    bytecodes[exitJump] = encode(Opcode::longJumpIfFalse, static_cast<unsigned>(exitDistance >> 8));
-    bytecodes[exitJump + 1] = static_cast<std::byte>(exitDistance & 0xFF);
+    if (exitJump) {
+        const auto exitDistance = loopEnd - (*exitJump + jumpSize);
+        bytecodes[*exitJump] = encode(Opcode::longJumpIfFalse, static_cast<unsigned>(exitDistance >> 8));
+        bytecodes[*exitJump + 1] = static_cast<std::byte>(exitDistance & 0xFF);
+    }
 
     const auto encodedBack = longJumpBias - backDistance;
     bytecodes.insert(bytecodes.end(), {encode(Opcode::longJump, static_cast<unsigned>(encodedBack >> 8)),
@@ -148,12 +152,16 @@ Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
     return heap.newCompiledMethod({}, std::array{condition, result, objects.nilObject}, bytecodes);
 }
 
+Oop installBootstrapMethod(Heap& heap, Oop klass, Oop method) {
+    const auto selector = heap.newInstance({}, 0);
+    heap.installMethod(klass, selector, method);
+    return selector;
+}
+
 BootstrapMethod installBootstrapMethod(Heap& heap, Oop method) {
     const auto klass = heap.newInstance({}, 0);
     const auto receiver = heap.newInstance(klass, 0);
-    const auto selector = heap.newInstance({}, 0);
-    heap.installMethod(klass, selector, method);
-    return {receiver, selector};
+    return {receiver, installBootstrapMethod(heap, klass, method)};
 }
 
 } // namespace
@@ -184,8 +192,9 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
     return {scanner.receiver, scanner.selector};
 }
 
-BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
-                                    std::string_view source) {
+namespace {
+
+Oop compileInputMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
     constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     if (readIdentifier(source).empty() || !source.starts_with(':')) {
         throw std::runtime_error(invalidMethod);
@@ -236,28 +245,64 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         return static_cast<unsigned>(found - localNames.begin()) + 1;
     };
     const auto emitExpression = [&](std::string_view& text, std::string_view name) {
-        if (name == argument) {
+        if (name == "self") {
+            bytecodes.push_back(encode(Opcode::pushReceiver));
+            const auto selector = readIdentifier(text);
+            if (selector == "contents") {
+                emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
+            } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
+                const auto value = localSlot(readIdentifier(text));
+                emitTemporary(bytecodes, value, Opcode::pushTemporary, 16, Opcode::extendedPush);
+                emitSend(bytecodes, objectLiteral(objects.nextPutByteSelector), 1);
+            } else {
+                throw std::runtime_error(invalidMethod);
+            }
+        } else if (name == argument) {
             if (readIdentifier(text) != "nextByte") {
                 throw std::runtime_error(invalidMethod);
             }
             bytecodes.insert(bytecodes.end(), {encode(Opcode::pushTemporary), encode(Opcode::sendUnary)});
-            return;
+        } else {
+            emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
         }
-        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
     };
 
-    const auto emitNilGuard = [&](std::string_view& text) {
-        constexpr auto invalidGuard = "Expected (temporary == nil) ifTrue: [^expression]";
-        const auto tested = readIdentifier(text);
-        if (tested.empty() || !consumePrefix(text, "==") || readIdentifier(text) != "nil" ||
-            !consumePrefix(text, ")") || !consumePrefix(text, "ifTrue:") ||
+    const auto emitIntegerComparison = [&](std::string_view name, std::string_view integer) {
+        const auto equalitySelector = objectLiteral(objects.equalitySelector);
+        const auto value = parseSmallInteger(trim(integer));
+        const auto literalIndex = appendLiteral({});
+        integerLiterals.emplace_back(literalIndex, value);
+        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
+        emitPushLiteral(bytecodes, literalIndex);
+        emitSend(bytecodes, equalitySelector, 1);
+    };
+
+    const auto emitGuard = [&](std::string_view& text) {
+        constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = integer) before ifTrue: [^expression]";
+        const auto conditionEnd = text.find(')');
+        if (conditionEnd == std::string_view::npos) {
+            throw std::runtime_error(invalidGuard);
+        }
+        auto condition = text.substr(0, conditionEnd);
+        text.remove_prefix(conditionEnd + 1);
+        const auto tested = readIdentifier(condition);
+        if (tested.empty() || !consumePrefix(text, "ifTrue:") ||
             !consumePrefix(text, "[") || !consumePrefix(text, "^")) {
             throw std::runtime_error(invalidGuard);
         }
 
-        emitTemporary(bytecodes, localSlot(tested), Opcode::pushTemporary, 16, Opcode::extendedPush);
-        emitPushLiteral(bytecodes, objectLiteral(objects.nilObject));
-        emitSendOne(bytecodes, objectLiteral(objects.identitySelector));
+        if (consumePrefix(condition, "==")) {
+            if (trim(condition) != "nil") {
+                throw std::runtime_error(invalidGuard);
+            }
+            emitTemporary(bytecodes, localSlot(tested), Opcode::pushTemporary, 16, Opcode::extendedPush);
+            emitPushLiteral(bytecodes, objectLiteral(objects.nilObject));
+            emitSend(bytecodes, objectLiteral(objects.identitySelector), 1);
+        } else if (consumePrefix(condition, "=")) {
+            emitIntegerComparison(tested, condition);
+        } else {
+            throw std::runtime_error(invalidGuard);
+        }
         const auto exitJump = bytecodes.size();
         bytecodes.emplace_back();
 
@@ -276,7 +321,7 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
 
     const auto emitStatement = [&](std::string_view& text, bool returns) {
         if (!returns && consumePrefix(text, "(")) {
-            emitNilGuard(text);
+            emitGuard(text);
             return;
         }
         const auto name = readIdentifier(text);
@@ -292,30 +337,30 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
     };
 
     const auto emitWhileTrue = [&] {
-        constexpr auto invalidLoop = "Expected [temporary = integer] whileTrue: [statements]";
+        constexpr auto invalidLoop = "Expected [temporary = integer] or [true] before whileTrue: [statements]";
         constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
         const auto conditionEnd = source.find(']');
         if (conditionEnd == std::string_view::npos) {
             throw std::runtime_error(invalidLoop);
         }
-        auto condition = source.substr(0, conditionEnd);
+        auto condition = trim(source.substr(0, conditionEnd));
         source.remove_prefix(conditionEnd + 1);
-        const auto name = readIdentifier(condition);
-        if (name.empty() || !consumePrefix(condition, "=") ||
-            !consumePrefix(source, "whileTrue:") || !consumePrefix(source, "[")) {
+        if (!consumePrefix(source, "whileTrue:") || !consumePrefix(source, "[")) {
             throw std::runtime_error(invalidLoop);
         }
 
-        const auto equalitySelector = objectLiteral(objects.equalitySelector);
-        const auto value = parseSmallInteger(trim(condition));
-        const auto literalIndex = appendLiteral({});
-        integerLiterals.emplace_back(literalIndex, value);
         const auto conditionStart = bytecodes.size();
-        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
-        emitPushLiteral(bytecodes, literalIndex);
-        emitSendOne(bytecodes, equalitySelector);
-        const auto exitJump = bytecodes.size();
-        bytecodes.resize(exitJump + 2);
+        const auto alwaysRepeats = condition == "true";
+        std::optional<std::size_t> exitJump;
+        if (!alwaysRepeats) {
+            const auto name = readIdentifier(condition);
+            if (name.empty() || !consumePrefix(condition, "=")) {
+                throw std::runtime_error(invalidLoop);
+            }
+            emitIntegerComparison(name, condition);
+            exitJump = bytecodes.size();
+            bytecodes.resize(*exitJump + 2);
+        }
 
         while (!consumePrefix(source, "]")) {
             if (source.empty()) {
@@ -327,31 +372,44 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
             }
         }
         closeWhileTrueLoop(bytecodes, conditionStart, exitJump);
+        return alwaysRepeats;
     };
 
     while (true) {
         const auto returns = consumePrefix(source, "^");
+        auto endsMethod = returns;
         if (!returns && consumePrefix(source, "[")) {
-            emitWhileTrue();
+            endsMethod = emitWhileTrue();
         } else {
             emitStatement(source, returns);
         }
 
         const auto hasPeriod = consumePrefix(source, ".");
-        if (returns) {
-            if (!trim(source).empty()) {
-                throw std::runtime_error(invalidMethod);
-            }
-            for (const auto& [index, value] : integerLiterals) {
-                literals[index] = heap.newSmallInteger(objects.smallIntegerClass, value);
-            }
-            const auto method = heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + 1);
-            return installBootstrapMethod(heap, method);
+        // A literal-true loop has no fallthrough even when its returns are inside the body.
+        if (endsMethod && trim(source).empty()) {
+            break;
         }
-        if (!hasPeriod) {
+        if (returns || !hasPeriod) {
             throw std::runtime_error(invalidMethod);
         }
     }
+
+    for (const auto& [index, value] : integerLiterals) {
+        literals[index] = heap.newSmallInteger(objects.smallIntegerClass, value);
+    }
+    return heap.newCompiledMethod({}, literals, bytecodes, 0, localNames.size() + 1);
+}
+
+} // namespace
+
+BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
+                                    std::string_view source) {
+    return installBootstrapMethod(heap, compileInputMethod(heap, objects, source));
+}
+
+Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
+                        std::string_view source) {
+    return installBootstrapMethod(heap, klass, compileInputMethod(heap, objects, source));
 }
 
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,

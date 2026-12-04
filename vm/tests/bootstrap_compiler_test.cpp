@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -268,6 +269,50 @@ void loadsReadByteFromSmalltalkSource() {
     expectInputMethodByte(readSmalltalkSource(ST80_READ_BYTE_SOURCE_PATH), "xy", 120, bytecodes, 'y');
 }
 
+void loadsReadLineFromSmalltalkSource() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto selector = st80::loadBootstrapMethod(
+        heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH));
+    const auto method = heap.lookupMethod(objects.byteWriteBufferClass, selector);
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, // Read and save the next byte.
+        std::byte{0x11}, std::byte{0x21}, std::byte{0xE2}, // Test for EOF before comparing the byte with 10.
+        std::byte{0x9A}, std::byte{0x70}, std::byte{0xD3}, std::byte{0x7C}, // Return self contents at EOF.
+        std::byte{0x11}, std::byte{0x25}, std::byte{0xE4}, // Test for a line feed.
+        std::byte{0x9A}, std::byte{0x70}, std::byte{0xD3}, std::byte{0x7C}, // Return self contents at a line feed.
+        std::byte{0x70}, std::byte{0x11}, std::byte{0xE6}, std::byte{0x87}, // Append the byte and discard the result.
+        std::byte{0xA3}, std::byte{0xE9}, // Jump back to the read.
+    };
+    if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+        throw std::runtime_error("Expected the Blue Book bytecodes for readLineFrom: on the write buffer class");
+    }
+
+    using Traits = std::istringstream::traits_type;
+    constexpr std::array cases{
+        std::tuple{"x\nrest", "x", Traits::to_int_type('r')},
+        std::tuple{"x", "x", Traits::eof()},
+        std::tuple{"xy\nrest", "xy", Traits::to_int_type('r')},
+        std::tuple{"\nrest", "", Traits::to_int_type('r')},
+        std::tuple{"", "", Traits::eof()},
+    };
+    for (const auto& [source, expectedLine, expectedNext] : cases) {
+        const auto buffer = heap.newByteWriteBuffer(objects.byteWriteBufferClass, objects.stringClass);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{buffer, objects.standardInput, selector}, sendOneAndReturn);
+        std::istringstream stream{source};
+        const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
+        const auto result = st80::executeMethod(heap, caller, input);
+
+        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != expectedLine) {
+            throw std::runtime_error("Expected readLineFrom: to return the line as a Smalltalk String");
+        }
+        if (stream.peek() != expectedNext) {
+            throw std::runtime_error("readLineFrom: stopped at the wrong stream position");
+        }
+    }
+}
+
 constexpr std::string_view loopMethodStart = "skipXsFrom: input | byte | byte := input nextByte. ";
 constexpr std::array readIntoByte{pushFirstArgument, sendUnary, std::byte{0x69}};
 constexpr std::array returnByte{std::byte{0x11}, returnTop};
@@ -381,11 +426,12 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
 }
 
 void rejectsMalformedIfTrueNilGuard() {
-    constexpr auto invalidGuard = "Expected (temporary == nil) ifTrue: [^expression]";
+    constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = integer) before ifTrue: [^expression]";
     constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     constexpr std::array cases{
         std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
-        std::pair{"(byte = nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte + 10) ifTrue: [ ^byte ]. ^byte", invalidGuard},
+        std::pair{"(byte = nil) ifTrue: [ ^byte ]. ^byte", "Expected a decimal SmallInteger literal"},
         std::pair{"(byte == true) ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil ifTrue: [ ^byte ]. ^byte", invalidGuard},
         std::pair{"(byte == nil) ifFalse: [ ^byte ]. ^byte", invalidGuard},
@@ -401,7 +447,7 @@ void rejectsMalformedIfTrueNilGuard() {
 }
 
 void rejectsMalformedWhileTrueSource() {
-    constexpr auto invalidLoop = "Expected [temporary = integer] whileTrue: [statements]";
+    constexpr auto invalidLoop = "Expected [temporary = integer] or [true] before whileTrue: [statements]";
     constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
     constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     constexpr std::array cases{
@@ -491,6 +537,9 @@ void rejectsInvalidBootstrapMethodSource() {
         "secondByteFrom: self\n    ^self nextByte",
         "secondByteFrom: input\n    ^other nextByte",
         "secondByteFrom: input\n    ^input yourself",
+        "readLineFrom: input\n    ^self unknownSelector",
+        "readLineFrom: input\n    ^self nextPutByte",
+        "readLineFrom: input\n    ^self nextPutByte: missingTemporary",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
@@ -552,6 +601,7 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsSecondByteFromSmalltalkSource", loadsSecondByteFromSmalltalkSource},
         TestCase{"compilesThreeInputStatements", compilesThreeInputStatements},
         TestCase{"loadsReadByteFromSmalltalkSource", loadsReadByteFromSmalltalkSource},
+        TestCase{"loadsReadLineFromSmalltalkSource", loadsReadLineFromSmalltalkSource},
         TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},
         TestCase{"compilesIfTrueNilGuardInsideWhileTrue", compilesIfTrueNilGuardInsideWhileTrue},
         TestCase{"compilesIfTrueNilGuardWithExtendedSends", compilesIfTrueNilGuardWithExtendedSends},

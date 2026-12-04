@@ -20,9 +20,13 @@ struct BootstrapMethod {
 [[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                                     std::string_view source);
 
-// Installs a one-argument input method with temporaries, whileTrue: loops, and ifTrue: nil guards.
+// Installs a one-argument input method with temporaries, whileTrue: loops, and ifTrue: guards.
 [[nodiscard]] BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                   std::string_view source);
+
+// Installs the method on an existing class and returns its selector.
+[[nodiscard]] Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
+                                      std::string_view source);
 
 // Compiles integer literals, yourself, addition, and ifTrue: on a Boolean literal.
 // An ifTrue: block contains a single decimal SmallInteger literal.
