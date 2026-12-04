@@ -27,8 +27,7 @@ std::size_t detail::checkedHeapObjectSize(std::size_t headerSize, std::size_t sl
 }
 
 Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
-    objects_.push_back(allocate({klass, Format::instance, 0, fieldCount, 0, 0, {}, fieldCount}));
-    return Oop(objects_.size());
+    return appendObject(allocate({klass, Format::instance, 0, fieldCount, 0, 0, {}, fieldCount}));
 }
 
 Oop Heap::newClass(std::string_view name, Oop klass, Oop superclass, std::size_t fieldCount) {
@@ -193,8 +192,7 @@ std::optional<Oop> Heap::instantiate(Oop klass, std::optional<std::size_t> index
     auto storage = allocate({klass, format, 0, slotCount, byteCount, 0, {}, fixedCount});
     std::ranges::fill(slots(storage.get()), nilObject());
     std::ranges::fill(bytePayload(storage.get()), std::byte{0});
-    objects_.push_back(std::move(storage));
-    return Oop(objects_.size());
+    return appendObject(std::move(storage));
 }
 
 std::size_t Heap::numericItemWidth(Format format) noexcept {
@@ -321,8 +319,7 @@ bool Heap::storeAt(Oop object, std::size_t index, Oop value, bool includeFixed) 
 Oop Heap::newBoolean(Oop klass, bool value) {
     auto storage = allocate({klass, Format::boolean, 0, 0, 1});
     bytePayload(storage.get()).front() = static_cast<std::byte>(value);
-    objects_.push_back(std::move(storage));
-    return Oop(objects_.size());
+    return appendObject(std::move(storage));
 }
 
 std::optional<bool> Heap::asBoolean(Oop object) const {
@@ -357,8 +354,7 @@ std::optional<Oop> Heap::characterObject(unsigned char code) const noexcept {
 Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
     auto storage = allocate({klass, Format::smallInteger, 0, 0, sizeof(value)});
     std::memcpy(bytePayload(storage.get()).data(), &value, sizeof(value));
-    objects_.push_back(std::move(storage));
-    return Oop(objects_.size());
+    return appendObject(std::move(storage));
 }
 
 std::optional<Oop> Heap::smallIntegerConstant(std::int64_t value) const noexcept {
@@ -388,8 +384,7 @@ std::int64_t Heap::smallIntegerValue(Oop object) const {
 }
 
 Oop Heap::newString(Oop klass, std::string_view text) {
-    objects_.push_back(allocateString(klass, text));
-    return Oop(objects_.size());
+    return appendObject(allocateString(klass, text));
 }
 
 Oop Heap::internSymbol(std::string_view spelling) {
@@ -444,8 +439,7 @@ Oop Heap::newByteWriteBuffer(Oop klass, Oop stringClass) {
     auto storage = allocate({klass, Format::byteWriteBuffer, 0, 1, 0});
     // The slot identifies the String class to use when copying out the contents.
     slots(storage.get()).front() = stringClass;
-    objects_.push_back(std::move(storage));
-    return Oop(objects_.size());
+    return appendObject(std::move(storage));
 }
 
 bool Heap::isByteWriteBuffer(Oop object) const {
@@ -455,6 +449,7 @@ bool Heap::isByteWriteBuffer(Oop object) const {
 void Heap::appendByte(Oop buffer, std::byte byte) {
     static_cast<void>(block(buffer, Format::byteWriteBuffer));
     byteBuffers_[buffer.index_].push_back(static_cast<char>(byte));
+    recordAllocation(1);
 }
 
 Oop Heap::byteWriteBufferContents(Oop buffer) {
@@ -473,8 +468,7 @@ Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
         {klass, Format::compiledMethod, primitiveNumber, literals.size(), bytecodes.size(), temporaryCount});
     std::ranges::copy(literals, slots(storage.get()).begin());
     std::ranges::copy(bytecodes, bytePayload(storage.get()).begin());
-    objects_.push_back(std::move(storage));
-    return Oop(objects_.size());
+    return appendObject(std::move(storage));
 }
 
 unsigned int Heap::primitiveNumber(Oop method) const {
@@ -509,8 +503,7 @@ void Heap::installMethod(Oop klass, Oop selector, Oop method) {
 }
 
 std::optional<Oop> Heap::lookupMethod(Oop klass, Oop selector) const {
-    for (auto current = klass; current.index_ != 0 && current.index_ <= objects_.size();
-         current = header(objects_[current.index_ - 1].get()).superclass) {
+    for (auto current = klass; auto* storage = findBlock(current); current = header(storage).superclass) {
         const auto entry = methods_.find({current.index_, selector.index_});
         if (entry != methods_.end()) {
             return entry->second;
@@ -559,8 +552,18 @@ Oop Heap::appendNamedObject(NameTable& names, std::string_view name, std::unique
     }
     const Oop object{count + 1};
     names.emplace(name, object);
+    return appendObject(std::move(storage));
+}
+
+Oop Heap::appendObject(std::unique_ptr<std::byte[]> storage) {
+    const auto size = blockSize(header(storage.get()));
     objects_.push_back(std::move(storage));
-    return object;
+    recordAllocation(size);
+    return Oop(objects_.size());
+}
+
+void Heap::recordAllocation(std::size_t bytes) noexcept {
+    allocatedBytes_ += std::min(bytes, std::numeric_limits<std::size_t>::max() - allocatedBytes_);
 }
 
 std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
@@ -580,11 +583,16 @@ std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
     return storage;
 }
 
+std::byte* Heap::findBlock(Oop object) const noexcept {
+    return object.index_ == 0 || object.index_ > objects_.size() ? nullptr : objects_[object.index_ - 1].get();
+}
+
 std::byte* Heap::block(Oop object) const {
-    if (object.index_ == 0 || object.index_ > objects_.size()) {
+    auto* storage = findBlock(object);
+    if (storage == nullptr) {
         throw std::out_of_range("Invalid Smalltalk object handle");
     }
-    return objects_[object.index_ - 1].get();
+    return storage;
 }
 
 std::byte* Heap::block(Oop object, Format expected) const {
@@ -597,6 +605,10 @@ std::byte* Heap::block(Oop object, Format expected) const {
 
 Heap::Header& Heap::header(std::byte* storage) {
     return *std::launder(reinterpret_cast<Header*>(storage));
+}
+
+std::size_t Heap::blockSize(const Header& metadata) noexcept {
+    return sizeof(Header) + metadata.slotCount * sizeof(Oop) + metadata.byteCount;
 }
 
 std::span<Oop> Heap::slots(std::byte* storage) {

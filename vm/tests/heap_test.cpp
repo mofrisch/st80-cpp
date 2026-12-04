@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -344,6 +345,153 @@ void keepsPayloadViewsValidAsHeapGrows() {
             "Handles and payloads must stay valid when the heap grows");
 }
 
+void collectsUnreachableCyclesAndPreservesRootedIdentity() {
+    Heap heap;
+    const auto klass = heap.newInstance({}, 0);
+    const auto first = heap.newInstance(klass, 1);
+    const auto second = heap.newInstance(klass, 1);
+    const auto deadFirst = heap.newInstance(klass, 1);
+    const auto deadSecond = heap.newInstance(klass, 1);
+    const auto firstFields = heap.fields(first);
+    firstFields[0] = second;
+    heap.fields(second)[0] = first;
+    heap.fields(deadFirst)[0] = deadSecond;
+    heap.fields(deadSecond)[0] = deadFirst;
+
+    require(heap.collectionCount() == 0, "A new heap must have no collections");
+    const auto partial = heap.collect(std::array{first, first, Oop{}});
+
+    require(partial.reclaimedObjects == 2 && partial.reclaimedBytes > 0,
+            "Only the unreachable cycle must be reclaimed");
+    require(heap.fields(first).data() == firstFields.data() && firstFields[0] == second &&
+            heap.fields(second)[0] == first && heap.classOf(second) == klass,
+            "Collection must preserve rooted object identity, storage, and transitive references");
+    requireThrows<std::out_of_range>([&] {
+        static_cast<void>(heap.fields(deadFirst));
+    }, "A reclaimed handle must be rejected when reading fields");
+
+    const auto rest = heap.collect(std::array{deadSecond});
+    const auto empty = heap.collect();
+    require(rest.reclaimedObjects == 3 && rest.reclaimedBytes > partial.reclaimedBytes,
+            "Dropping the root must reclaim its cycle and class");
+    require(empty.reclaimedObjects == 0 && empty.reclaimedBytes == 0 && heap.collectionCount() == 3,
+            "Every collection must report only newly reclaimed objects and bytes");
+}
+
+void defersAutomaticCollectionAndHonorsNativeRootScopes() {
+    Heap heap;
+    const auto visit = [](const void* owner, const Heap::RootVisitor& mark) {
+        mark(*static_cast<const Oop*>(owner));
+    };
+    const auto outer = heap.newInstance({}, 0);
+    heap.collectIfNeeded();
+    require(heap.collectionCount() == 0, "Automatic collection must initially be disabled");
+
+    heap.setCollectionThreshold(1);
+    {
+        const Heap::RootScope outerRoot{heap, &outer, visit};
+        const auto inner = heap.newInstance({}, 0);
+        {
+            const Heap::RootScope innerRoot{heap, &inner, visit};
+            require(heap.collectionCount() == 0, "Allocations must defer collection to a safepoint");
+            heap.collectIfNeeded();
+            require(heap.collectionCount() == 1 && heap.fields(outer).empty() && heap.fields(inner).empty(),
+                    "A safepoint must retain every active native root");
+        }
+        heap.collectIfNeeded();
+        require(heap.collectionCount() == 1, "The allocation budget must reset after collection");
+        require(heap.collect().reclaimedObjects == 1 && heap.fields(outer).empty(),
+                "A scope must release its roots while enclosing roots remain live");
+    }
+    require(heap.collect().reclaimedObjects == 1, "The outer scope must also release its roots");
+}
+
+void tracesCompiledMethodLiteralsAndWriteBufferClass() {
+    Heap heap;
+    const auto stringClass = heap.newInstance({}, 0);
+    const auto buffer = heap.newByteWriteBuffer({}, stringClass);
+    heap.appendByte(buffer, std::byte{0x78});
+    heap.appendByte(buffer, std::byte{0x79});
+    const std::array code{std::byte{0x20}, std::byte{0x7C}};
+    const auto method = heap.newCompiledMethod({}, std::array{buffer}, code);
+
+    const auto stats = heap.collect(std::array{method});
+
+    require(stats.reclaimedObjects == 0 && heap.literals(method)[0] == buffer &&
+            std::ranges::equal(heap.bytecodes(method), code),
+            "A rooted method must retain its literals and bytecodes");
+    const auto contents = heap.byteWriteBufferContents(buffer);
+    require(heap.classOf(contents) == stringClass && heap.stringValue(contents) == "xy",
+            "The buffer must retain its String class and native payload");
+}
+
+void ignoresHandlesInBytePayloads() {
+    Heap heap;
+    const auto garbage = heap.newInstance({}, 0);
+    const std::array encodedHandle{garbage};
+    const auto code = std::as_bytes(std::span{encodedHandle});
+    const auto method = heap.newCompiledMethod({}, {}, code);
+
+    const auto stats = heap.collect(std::array{method});
+
+    require(stats.reclaimedObjects == 1 && std::ranges::equal(heap.bytecodes(method), code),
+            "Bytes resembling an object handle must not create a reference");
+}
+
+void keepsNamedObjectsAndInstalledMethods() {
+    Heap heap;
+    const auto klass = heap.newClass("Receiver", {});
+    const auto symbol = heap.internSymbol("canonical");
+    const auto selector = heap.newInstance({}, 0);
+    const auto formerLiteral = heap.newInstance({}, 0);
+    const auto former = heap.newCompiledMethod({}, std::array{formerLiteral}, {});
+    heap.installMethod(klass, selector, former);
+    const auto current = heap.newCompiledMethod({}, {}, {});
+    heap.installMethod(klass, selector, current);
+
+    const auto retained = heap.collect(std::array{former});
+    require(retained.reclaimedObjects == 0 && heap.literals(former)[0] == formerLiteral,
+            "An explicit root must keep a replaced method and its literals alive");
+
+    const auto reclaimed = heap.collect();
+    require(reclaimed.reclaimedObjects == 2 && heap.lookupMethod(klass, selector) == current &&
+            heap.isCompiledMethod(current) && heap.classOf(selector) == Oop{},
+            "The class must retain the installed method and selector after its former method is reclaimed");
+    require(heap.findClass("Receiver") == klass && heap.findSymbol("canonical") == symbol &&
+            heap.stringValue(symbol) == "canonical", "Named classes and interned symbols must remain available");
+}
+
+void removesMethodsOwnedByReclaimedObjects() {
+    Heap heap;
+    const auto owner = heap.newInstance({}, 0);
+    const auto selector = heap.newInstance({}, 0);
+    const auto method = heap.newCompiledMethod({}, {}, {});
+    heap.installMethod(owner, selector, method);
+
+    const auto stats = heap.collect();
+
+    require(stats.reclaimedObjects == 3 && !heap.lookupMethod(owner, selector),
+            "A dead method table owner must not retain its selector or method");
+    require(heap.collect().reclaimedObjects == 0, "Repeated collection must ignore dead method table owners");
+}
+
+void countsReclaimedWriteBufferPayload() {
+    Heap heap;
+    const auto filled = heap.newByteWriteBuffer({}, {});
+    const auto empty = heap.newByteWriteBuffer({}, {});
+    constexpr std::size_t byteCount = 128;
+    for (std::size_t index = 0; index < byteCount; ++index) {
+        heap.appendByte(filled, std::byte{0x78});
+    }
+
+    const auto filledStats = heap.collect(std::array{empty});
+    const auto emptyStats = heap.collect();
+
+    require(filledStats.reclaimedObjects == 1 && emptyStats.reclaimedObjects == 1 &&
+            filledStats.reclaimedBytes >= emptyStats.reclaimedBytes + byteCount,
+            "Collection must account for a reclaimed buffer's native payload");
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -370,6 +518,13 @@ int main(int argc, char* argv[]) {
         TestCase{"defaultsToTheRegisteredCompiledMethodClass", defaultsToTheRegisteredCompiledMethodClass},
         TestCase{"allowsEmptyMethodPayload", allowsEmptyMethodPayload},
         TestCase{"keepsPayloadViewsValidAsHeapGrows", keepsPayloadViewsValidAsHeapGrows},
+        TestCase{"collectsUnreachableCyclesAndPreservesRootedIdentity", collectsUnreachableCyclesAndPreservesRootedIdentity},
+        TestCase{"defersAutomaticCollectionAndHonorsNativeRootScopes", defersAutomaticCollectionAndHonorsNativeRootScopes},
+        TestCase{"tracesCompiledMethodLiteralsAndWriteBufferClass", tracesCompiledMethodLiteralsAndWriteBufferClass},
+        TestCase{"ignoresHandlesInBytePayloads", ignoresHandlesInBytePayloads},
+        TestCase{"keepsNamedObjectsAndInstalledMethods", keepsNamedObjectsAndInstalledMethods},
+        TestCase{"removesMethodsOwnedByReclaimedObjects", removesMethodsOwnedByReclaimedObjects},
+        TestCase{"countsReclaimedWriteBufferPayload", countsReclaimedWriteBufferPayload},
     };
     return st80::test::runTests(argc, argv, cases);
 }

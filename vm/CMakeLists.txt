@@ -26,6 +26,7 @@ add_library(st80_vm
     src/bootstrap.cpp
     src/bootstrap_compiler.cpp
     src/bootstrap_literals.cpp
+    src/garbage_collector.cpp
     src/heap.cpp
     src/interpreter.cpp
     src/primitives.cpp

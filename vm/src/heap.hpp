@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -38,6 +39,39 @@ public:
     Heap() = default;
     Heap(const Heap&) = delete;
     Heap& operator=(const Heap&) = delete;
+
+    using RootVisitor = std::function<void(Oop)>;
+
+    // Keeps a native scope's handles alive across collection. The owner stays accessible
+    // until the scope ends. The callback only enumerates roots. Scopes end in stack order.
+    class RootScope {
+    public:
+        RootScope(Heap& heap, const void* owner, void (*visit)(const void*, const RootVisitor&)) noexcept;
+        ~RootScope();
+        RootScope(const RootScope&) = delete;
+        RootScope& operator=(const RootScope&) = delete;
+
+    private:
+        friend class Heap;
+        Heap& heap_;
+        RootScope* previous_;
+        const void* owner_;
+        void (*visit_)(const void*, const RootVisitor&);
+    };
+
+    struct CollectionStats {
+        std::size_t reclaimedObjects = 0;
+        // Includes heap blocks and the used bytes of reclaimed writer buffers.
+        std::size_t reclaimedBytes = 0;
+    };
+
+    // Include native handles that must survive and have no registered RootScope.
+    [[nodiscard]] CollectionStats collect(std::span<const Oop> roots = {});
+    [[nodiscard]] std::size_t collectionCount() const noexcept { return collectionCount_; }
+    // Enables collection at interpreter safepoints after this many allocated bytes.
+    // Automatic collection starts disabled. A threshold of zero disables it again.
+    void setCollectionThreshold(std::size_t bytes) noexcept { collectionThreshold_ = bytes; }
+    void collectIfNeeded();
 
     [[nodiscard]] Oop newInstance(Oop klass, std::size_t fieldCount);
     [[nodiscard]] Oop newClass(std::string_view name, Oop klass, Oop superclass = {},
@@ -84,7 +118,7 @@ public:
     [[nodiscard]] std::optional<Oop> findSymbol(std::string_view spelling) const;
     [[nodiscard]] bool isSymbol(Oop object) const;
     [[nodiscard]] bool isString(Oop object) const;
-    // The returned view refers to the heap's own copy and remains valid until heap destruction.
+    // The returned view refers to the heap's own copy and stays valid while the object is live.
     [[nodiscard]] std::string_view stringValue(Oop object) const;
 
     [[nodiscard]] Oop newByteWriteBuffer(Oop klass, Oop stringClass);
@@ -111,7 +145,7 @@ public:
     [[nodiscard]] std::optional<Oop> lookupMethod(Oop klass, Oop selector) const;
 
     [[nodiscard]] bool hasPointerFields(Oop object) const;
-    // These views remain valid until the heap is destroyed, even when it grows.
+    // These views remain valid while the underlying block is live, even when the heap grows.
     [[nodiscard]] std::span<Oop> fields(Oop object);
     [[nodiscard]] std::span<const Oop> fields(Oop object) const;
     [[nodiscard]] std::span<const Oop> literals(Oop method) const;
@@ -167,7 +201,10 @@ private:
     [[nodiscard]] std::unique_ptr<std::byte[]> allocate(Header metadata) const;
     [[nodiscard]] std::unique_ptr<std::byte[]> allocateString(Oop klass, std::string_view text,
                                                              Format format = Format::string) const;
+    [[nodiscard]] Oop appendObject(std::unique_ptr<std::byte[]> storage);
     [[nodiscard]] Oop appendNamedObject(NameTable& names, std::string_view name, std::unique_ptr<std::byte[]> storage);
+    void recordAllocation(std::size_t bytes) noexcept;
+    [[nodiscard]] std::byte* findBlock(Oop object) const noexcept;
     [[nodiscard]] std::byte* block(Oop object) const;
     [[nodiscard]] std::byte* block(Oop object, Format expected) const;
     [[nodiscard]] std::byte* fieldBlock(Oop object) const;
@@ -178,6 +215,7 @@ private:
     static std::span<Oop> storagePointers(std::byte* storage, bool includeFixed);
 
     static Header& header(std::byte* storage);
+    static std::size_t blockSize(const Header& metadata) noexcept;
     static std::span<Oop> slots(std::byte* storage);
     static std::span<std::byte> bytePayload(std::byte* storage);
 
@@ -190,6 +228,10 @@ private:
     // Writer payloads grow independently of their fixed heap blocks.
     std::map<std::size_t, std::string> byteBuffers_;
     std::optional<SpecialObjects> specialObjects_;
+    RootScope* activeRoots_ = nullptr;
+    std::size_t allocatedBytes_ = 0;
+    std::size_t collectionThreshold_ = 0;
+    std::size_t collectionCount_ = 0;
 };
 
 } // namespace st80

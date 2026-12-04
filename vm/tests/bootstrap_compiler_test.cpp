@@ -878,16 +878,33 @@ void runsOneReplTurn() {
     }
 }
 
-void runsSmalltalkReplUntilEof() {
-    Heap heap;
-    const auto objects = st80::bootstrap(heap);
+st80::Oop loadReplEntryPoint(Heap& heap, const st80::BootstrapObjects& objects) {
     loadReplMethods(heap, objects);
     static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_PRINT_RESULT_SOURCE_PATH)));
     const auto runFrom = st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_RUN_SOURCE_PATH));
-    const auto caller = heap.newCompiledMethod(
+    return heap.newCompiledMethod(
         {}, std::array{objects.standardOutput, objects.standardInput, runFrom}, sendOneAndReturn);
+}
+
+void expectReplTranscript(Heap& heap, const st80::BootstrapObjects& objects, st80::Oop caller,
+                         std::string_view source, std::string_view expected) {
+    std::istringstream stream{std::string{source}};
+    std::ostringstream output;
+    const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
+    if (st80::executeMethod(heap, caller, input, output) != objects.nilObject || !stream.eof()) {
+        throw std::runtime_error("Smalltalk runFrom: must return the bootstrap nil at EOF");
+    }
+    if (output.str() != expected) {
+        throw std::runtime_error("Unexpected REPL transcript for " + std::string{source} + "\n" + output.str());
+    }
+}
+
+void runsSmalltalkReplUntilEof() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = loadReplEntryPoint(heap, objects);
 
     constexpr std::array cases{
         std::pair{"1 + 2\n2 + 3", "st80v0.1> 3\nst80v0.1> 5\nst80v0.1> "},
@@ -949,15 +966,40 @@ void runsSmalltalkReplUntilEof() {
         std::pair{"", "st80v0.1> "},
     };
     for (const auto& [source, expected] : cases) {
-        std::istringstream stream{source};
-        std::ostringstream output;
-        const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
-        if (st80::executeMethod(heap, caller, input, output) != objects.nilObject || !stream.eof()) {
-            throw std::runtime_error("Smalltalk runFrom: must return the bootstrap nil at EOF");
-        }
-        if (output.str() != expected) {
-            throw std::runtime_error("Unexpected REPL transcript for " + std::string{source} + "\n" + output.str());
-        }
+        expectReplTranscript(heap, objects, caller, source, expected);
+    }
+}
+
+void collectsDuringReplWithoutLosingState() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto caller = loadReplEntryPoint(heap, objects);
+    const auto before = heap.collectionCount();
+    heap.setCollectionThreshold(1);
+
+    expectReplTranscript(heap, objects, caller,
+        "Object subclass: #Counter instanceVariableNames: 'value'\n"
+        "Counter compile: 'value: aNumber value := aNumber'\n"
+        "Counter compile: 'increment value := value + 1. ^value'\n"
+        "Smalltalk at: #GcCounter put: (Counter new value: 41; yourself). nil\n"
+        "(Smalltalk at: #Counter) == Counter\n"
+        "GcCounter increment\n"
+        "Counter compile: 'reader | saved | saved := value + 100. ^[ saved + 1 ]'\n"
+        "Smalltalk at: #GcReadCounter put: GcCounter reader. nil\n"
+        "1 +\n"
+        "42 unknownDuringCollection: 1\n"
+        "GcReadCounter value\n"
+        // The old method must keep running with its own literals after it replaces itself.
+        "Counter compile: 'replaceAndRead self class compile: ''replaceAndRead ^100''. ^value + 17'\n"
+        "GcCounter replaceAndRead\n"
+        "GcCounter replaceAndRead",
+        "st80v0.1> Counter\nst80v0.1> value:\nst80v0.1> increment\nst80v0.1> nil\nst80v0.1> true\nst80v0.1> 42\n"
+        "st80v0.1> reader\nst80v0.1> nil\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
+        "st80v0.1> Fehler: Nachricht nicht verstanden: unknownDuringCollection:\nst80v0.1> 143\n"
+        "st80v0.1> replaceAndRead\nst80v0.1> 59\nst80v0.1> 100\nst80v0.1> ");
+
+    if (heap.collectionCount() - before < 2) {
+        throw std::runtime_error("Expected repeated garbage collection during one REPL session");
     }
 }
 
@@ -1551,6 +1593,7 @@ int main(int argc, char* argv[]) {
         TestCase{"loadsPrintStringFromSmalltalkSource", loadsPrintStringFromSmalltalkSource},
         TestCase{"runsOneReplTurn", runsOneReplTurn},
         TestCase{"runsSmalltalkReplUntilEof", runsSmalltalkReplUntilEof},
+        TestCase{"collectsDuringReplWithoutLosingState", collectsDuringReplWithoutLosingState},
         TestCase{"distinguishesUnaryAndKeywordPrintDigitSelectors", distinguishesUnaryAndKeywordPrintDigitSelectors},
         TestCase{"compilesExtendedGlobalReferences", compilesExtendedGlobalReferences},
         TestCase{"resolvesLocalsBeforeBootstrapClassNames", resolvesLocalsBeforeBootstrapClassNames},

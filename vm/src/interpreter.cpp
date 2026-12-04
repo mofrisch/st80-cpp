@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -76,7 +77,30 @@ struct ActiveFrame {
     Oop block;
     Oop home;
     Oop context;
+    const TerminalInput* input;
 };
+
+void visitFrameRoots(const void* owner, const Heap::RootVisitor& visit) {
+    const auto& frame = *static_cast<const ActiveFrame*>(owner);
+    visit(frame.method);
+    visit(frame.receiver);
+    visit(frame.block);
+    visit(frame.home);
+    visit(frame.context);
+    if (frame.input != nullptr) {
+        visit(frame.input->smallIntegerClass);
+        visit(frame.input->nilObject);
+    }
+    for (const auto object : frame.stack) {
+        visit(object);
+    }
+    // Materialized contexts own the current temporary values.
+    if (frame.context == Oop{}) {
+        for (const auto object : frame.nativeTemporaries) {
+            visit(object);
+        }
+    }
+}
 
 Oop materializeContext(Heap& heap, ActiveFrame& frame) {
     if (frame.context == Oop{}) {
@@ -122,7 +146,12 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         pc = static_cast<std::size_t>(heap.smallIntegerValue(slots[startPcSlot]) - 1);
         stack.assign(arguments.begin(), arguments.end());
     }
-    ActiveFrame frame{sender, method, receiver, temporaries, pc, stack, block, home, block};
+    ActiveFrame frame{sender, method, receiver, temporaries, pc, stack, block, home, block, input};
+    // Native reentry can start an independent Smalltalk sender chain on the same heap.
+    std::optional<Heap::RootScope> roots;
+    if (allocationHeap != nullptr) {
+        roots.emplace(*allocationHeap, &frame, visitFrameRoots);
+    }
     struct ContextExit {
         Heap* heap;
         const ActiveFrame& frame;
@@ -402,6 +431,10 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
 
     try {
         while (pc < code.size()) {
+            // The previous bytecode has published its result before this collection point.
+            if (allocationHeap != nullptr) {
+                allocationHeap->collectIfNeeded();
+            }
             const auto opcode = std::to_integer<std::size_t>(code[pc++]);
             if (inOpcodeRange(opcode, Opcode::pushField, 16)) {
                 pushIndexed(VariableSource::field, opcode & 0x0F);

@@ -44,6 +44,7 @@ int main() try {
     const auto entry = heap.newCompiledMethod(
         {}, std::array{objects.standardOutput, objects.standardInput, runFrom}, startRepl);
     const st80::TerminalInput input{std::cin, objects.smallIntegerClass, objects.nilObject};
+    heap.setCollectionThreshold(1024 * 1024);
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     static_cast<void>(st80::executeMethod(heap, entry, input, std::cout));
     std::cout.flush();

@@ -54,6 +54,7 @@ enum class Opcode : unsigned char {
 
 // Runs the entry method's bytecodes without a receiver or arguments.
 // Message sends can invoke primitives. Allocating primitives require a mutable heap.
+// When automatic collection is enabled, keep any extra native handles in a Heap::RootScope.
 // Throws std::runtime_error for malformed bytecode or a missing method.
 [[nodiscard]] Oop executeMethod(Heap& heap, Oop method);
 [[nodiscard]] Oop executeMethod(const Heap& heap, Oop method);
