@@ -33,10 +33,14 @@ std::optional<bool> Heap::asBoolean(Oop object) const {
 }
 
 std::optional<Oop> Heap::booleanObject(bool value) const noexcept {
-    if (!booleanObjects_) {
+    if (!specialObjects_) {
         return std::nullopt;
     }
-    return value ? booleanObjects_->trueObject : booleanObjects_->falseObject;
+    return value ? specialObjects_->trueObject : specialObjects_->falseObject;
+}
+
+Oop Heap::nilObject() const noexcept {
+    return specialObjects_ ? specialObjects_->nilObject : Oop{};
 }
 
 Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
@@ -101,9 +105,9 @@ Oop Heap::byteWriteBufferContents(Oop buffer) {
 }
 
 Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
-    std::span<const std::byte> bytecodes, unsigned int primitiveNumber) {
+    std::span<const std::byte> bytecodes, unsigned int primitiveNumber, std::size_t temporaryCount) {
     auto storage = allocate(
-        {klass, Format::compiledMethod, primitiveNumber, literals.size(), bytecodes.size()});
+        {klass, Format::compiledMethod, primitiveNumber, literals.size(), bytecodes.size(), temporaryCount});
     std::ranges::copy(literals, slots(storage.get()).begin());
     std::ranges::copy(bytecodes, bytePayload(storage.get()).begin());
     objects_.push_back(std::move(storage));
@@ -112,6 +116,10 @@ Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
 
 unsigned int Heap::primitiveNumber(Oop method) const {
     return header(block(method, Format::compiledMethod)).primitiveNumber;
+}
+
+std::size_t Heap::temporaryCount(Oop method) const {
+    return header(block(method, Format::compiledMethod)).temporaryCount;
 }
 
 Oop Heap::classOf(Oop object) const {

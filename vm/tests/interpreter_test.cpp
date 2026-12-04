@@ -25,7 +25,7 @@ using st80::test::sendOneAt;
 using st80::test::sendUnaryAndReturn;
 using st80::test::sendUnaryAt;
 
-constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
+constexpr auto pushTemporary = static_cast<std::byte>(Opcode::pushTemporary);
 constexpr auto pushReceiver = static_cast<std::byte>(Opcode::pushReceiver);
 constexpr auto pushField = static_cast<std::byte>(Opcode::pushField);
 constexpr auto extendedPush = static_cast<std::byte>(Opcode::extendedPush);
@@ -34,14 +34,14 @@ constexpr auto doubleExtendedSend = static_cast<std::byte>(Opcode::doubleExtende
 constexpr auto longJumpIfFalse = static_cast<std::byte>(Opcode::longJumpIfFalse);
 constexpr auto popTop = static_cast<std::byte>(Opcode::popTop);
 
-constexpr std::array returnArgument{pushArgument, returnTop};
+constexpr std::array returnArgument{pushTemporary, returnTop};
 constexpr std::array returnReceiver{pushReceiver, returnTop};
 constexpr std::array returnFirstField{pushField, returnTop};
 
 // Match the exact error so a fixture cannot pass by failing at an earlier instruction.
 void expectFailure(Heap& heap, std::span<const std::byte> bytecodes, std::string_view message,
-                   std::span<const Oop> literals = {}) {
-    const auto method = heap.newCompiledMethod({}, literals, bytecodes);
+                   std::span<const Oop> literals = {}, std::size_t temporaryCount = 0) {
+    const auto method = heap.newCompiledMethod({}, literals, bytecodes, 0, temporaryCount);
     try {
         static_cast<void>(st80::executeMethod(heap, method));
     } catch (const std::runtime_error& error) {
@@ -224,7 +224,7 @@ void rejectsInvalidEntryBytecode() {
     expectFailure(heap, std::array{extendedPush}, "Extended push requires a descriptor");
     expectFailure(heap, std::array{extendedPush, std::byte{0xC0}}, "Unsupported extended push type");
     expectFailure(heap, std::array{literalAt(2), returnTop}, "Literal index out of range", literals);
-    expectFailure(heap, returnArgument, "Argument index out of range");
+    expectFailure(heap, returnArgument, "Temporary index out of range");
     expectFailure(heap, returnReceiver, "PushReceiver requires a receiver");
     expectFailure(heap, returnFirstField, "PushField requires a receiver");
     expectFailure(heap, std::array{popTop}, "PopTop requires a value on the stack");
@@ -232,6 +232,28 @@ void rejectsInvalidEntryBytecode() {
     expectFailure(heap, std::array{returnTop}, "ReturnTop requires a value on the stack");
     expectFailure(heap, std::array{std::byte{0xff}}, "Unknown opcode");
     expectFailure(heap, std::array{literalAt(0)}, "Method ended without ReturnTop", literals);
+}
+
+void initializesTemporariesToNilAndPopsStoredValue() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto initialized = heap.newCompiledMethod({}, {}, returnArgument, 0, 1);
+    expectResult(heap, initialized, objects.nilObject, "An unread temporary must start at nil");
+
+    const auto value = heap.newInstance({}, 0);
+    constexpr std::array storeAndReturn{
+        std::byte{0x10}, std::byte{0x20}, std::byte{0x68}, std::byte{0x7C},
+    };
+    const auto method = heap.newCompiledMethod({}, std::array{value}, storeAndReturn, 0, 1);
+    expectResult(heap, method, objects.nilObject, "Store-and-pop must remove the stored value from the stack");
+}
+
+void rejectsInvalidTemporaryStores() {
+    Heap heap;
+    expectFailure(heap, std::array{std::byte{0x68}}, "Temporary index out of range");
+    expectFailure(heap, std::array{std::byte{0x68}}, "StoreAndPopTemporary requires a value on the stack", {}, 1);
+    expectFailure(heap, std::array{std::byte{0x82}}, "Extended store and pop requires a descriptor");
+    expectFailure(heap, std::array{std::byte{0x82}, std::byte{0x80}}, "Unsupported extended store and pop type");
 }
 
 void dispatchesOnCurrentReceiverClass() {
@@ -536,6 +558,8 @@ int main(int argc, char* argv[]) {
         TestCase{"jumpsForwardAndPreservesStack", jumpsForwardAndPreservesStack},
         TestCase{"rejectsInvalidLongJumps", rejectsInvalidLongJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
+        TestCase{"initializesTemporariesToNilAndPopsStoredValue", initializesTemporariesToNilAndPopsStoredValue},
+        TestCase{"rejectsInvalidTemporaryStores", rejectsInvalidTemporaryStores},
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},
         TestCase{"rejectsMalformedExtendedSends", rejectsMalformedExtendedSends},

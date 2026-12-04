@@ -20,7 +20,7 @@ struct BootstrapMethod {
 [[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                                     std::string_view source);
 
-// Installs a one-argument method that sends nextByte to its argument and ends with an explicit return.
+// Installs a one-argument method with nextByte sends, local temporaries, and an explicit return.
 [[nodiscard]] BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                                   std::string_view source);
 

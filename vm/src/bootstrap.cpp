@@ -29,24 +29,24 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::smallIntegerEqual));
     heap.installMethod(smallIntegerClass, equalitySelector, equalityMethod);
 
-    const auto undefinedObjectClass = heap.newInstance({}, 0);
-    const auto nilObject = heap.newInstance(undefinedObjectClass, 0);
-    if (!heap.booleanObjects_) {
+    if (!heap.specialObjects_) {
+        const auto undefinedObjectClass = heap.newInstance({}, 0);
         const auto trueClass = heap.newInstance({}, 0);
         const auto falseClass = heap.newInstance({}, 0);
-        heap.booleanObjects_ = Heap::BooleanObjects{
+        heap.specialObjects_ = Heap::SpecialObjects{
+            .nilObject = heap.newInstance(undefinedObjectClass, 0),
             .trueObject = heap.newBoolean(trueClass, true),
             .falseObject = heap.newBoolean(falseClass, false),
         };
     }
-    const auto [trueObject, falseObject] = *heap.booleanObjects_;
+    const auto [nilObject, trueObject, falseObject] = *heap.specialObjects_;
 
     const auto identitySelector = heap.newInstance({}, 0);
     const auto identityMethod = heap.newCompiledMethod(
         {}, {}, {}, std::to_underlying(Primitive::objectIdentity));
     // Byte reads return a SmallInteger or nil. Lookup checks their classes directly.
     heap.installMethod(smallIntegerClass, identitySelector, identityMethod);
-    heap.installMethod(undefinedObjectClass, identitySelector, identityMethod);
+    heap.installMethod(heap.classOf(nilObject), identitySelector, identityMethod);
 
     const auto terminalInputClass = heap.newInstance({}, 0);
     const auto standardInput = heap.newInstance(terminalInputClass, 0);

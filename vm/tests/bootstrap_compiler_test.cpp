@@ -212,13 +212,14 @@ void rejectsInvalidBootstrapScannerSource() {
 }
 
 void expectInputMethodByte(std::string_view source, const std::string& input,
-                           std::int64_t expectedByte, std::span<const std::byte> expectedCode) {
+                           std::int64_t expectedByte, std::span<const std::byte> expectedCode,
+                           std::istringstream::int_type expectedNext = std::istringstream::traits_type::eof()) {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
     const auto loaded = st80::loadBootstrapMethod(heap, objects, source);
     const auto method = heap.lookupMethod(heap.classOf(loaded.receiver), loaded.selector);
     if (!method || !std::ranges::equal(heap.bytecodes(*method), expectedCode)) {
-        throw std::runtime_error("Expected a popTop between consecutive input reads");
+        throw std::runtime_error("Expected the Blue Book bytecodes for the input method");
     }
 
     std::istringstream stream{input};
@@ -230,8 +231,8 @@ void expectInputMethodByte(std::string_view source, const std::string& input,
     if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != expectedByte) {
         throw std::runtime_error("Expected a SmallInteger byte value of " + std::to_string(expectedByte));
     }
-    if (stream.peek() != std::istream::traits_type::eof()) {
-        throw std::runtime_error("Expected the method to consume every input byte");
+    if (stream.peek() != expectedNext) {
+        throw std::runtime_error("The input method stopped at the wrong stream position");
     }
 }
 
@@ -254,10 +255,27 @@ void compilesThreeInputStatements() {
     expectInputMethodByte(source, "123", 51, bytecodes);
 }
 
+void loadsReadByteFromSmalltalkSource() {
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x69}, std::byte{0x11}, std::byte{0x7C},
+    };
+    expectInputMethodByte(readSmalltalkSource(ST80_READ_BYTE_SOURCE_PATH), "xy", 120, bytecodes, 'y');
+}
+
+void compilesExtendedTemporaryAccess() {
+    constexpr std::array bytecodes{
+        std::byte{0x10}, std::byte{0xD0}, std::byte{0x82}, std::byte{0x50},
+        std::byte{0x80}, std::byte{0x50}, std::byte{0x7C},
+    };
+    constexpr std::string_view source =
+        "readByteFrom: input | a b c d e f g h i j k l m n o byte | byte := input nextByte. ^byte";
+    expectInputMethodByte(source, "xy", 120, bytecodes, 'y');
+}
+
 void rejectsInvalidBootstrapMethodSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
-    constexpr std::string_view expectedError = "Expected a one-argument method ending with a nextByte return";
+    constexpr std::string_view expectedError = "Expected a one-argument input method with an explicit return";
     constexpr std::array invalidMethods{
         "2byteFrom: input\n    ^input nextByte",
         "secondByteFrom input\n    ^input nextByte",
@@ -269,6 +287,7 @@ void rejectsInvalidBootstrapMethodSource() {
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
+        "readByteFrom: input | byte | other := input nextByte. ^byte",
     };
 
     for (const auto* source : invalidMethods) {
@@ -281,6 +300,31 @@ void rejectsInvalidBootstrapMethodSource() {
             throw;
         }
         throw std::runtime_error("Expected method loading to fail for " + std::string{source});
+    }
+}
+
+void rejectsInvalidTemporaryDeclarations() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    constexpr auto invalidDeclaration = "Invalid temporary declaration in bootstrap method";
+    constexpr std::array invalidMethods{
+        std::pair{"readByteFrom: input | byte", invalidDeclaration},
+        std::pair{"readByteFrom: input | nil | ^input nextByte", invalidDeclaration},
+        std::pair{"readByteFrom: input | input | ^input nextByte", invalidDeclaration},
+        std::pair{"readByteFrom: input | byte byte | ^input nextByte", invalidDeclaration},
+        std::pair{"readByteFrom: input | a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee |"
+                  " ^input nextByte", "Too many temporaries in bootstrap method"},
+    };
+    for (const auto& [source, expected] : invalidMethods) {
+        try {
+            static_cast<void>(st80::loadBootstrapMethod(heap, objects, source));
+        } catch (const std::runtime_error& error) {
+            if (std::string_view{error.what()} == expected) {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected the temporary declaration to be rejected");
     }
 }
 
@@ -300,7 +344,10 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidBootstrapScannerSource", rejectsInvalidBootstrapScannerSource},
         TestCase{"loadsSecondByteFromSmalltalkSource", loadsSecondByteFromSmalltalkSource},
         TestCase{"compilesThreeInputStatements", compilesThreeInputStatements},
+        TestCase{"loadsReadByteFromSmalltalkSource", loadsReadByteFromSmalltalkSource},
+        TestCase{"compilesExtendedTemporaryAccess", compilesExtendedTemporaryAccess},
         TestCase{"rejectsInvalidBootstrapMethodSource", rejectsInvalidBootstrapMethodSource},
+        TestCase{"rejectsInvalidTemporaryDeclarations", rejectsInvalidTemporaryDeclarations},
     };
     return st80::test::runTests(argc, argv, cases);
 }

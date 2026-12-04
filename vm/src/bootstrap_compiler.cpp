@@ -21,6 +21,16 @@ constexpr std::byte encode(Opcode opcode, unsigned operand = 0) {
 
 constexpr auto returnTop = encode(Opcode::returnTop);
 
+void emitTemporary(std::vector<std::byte>& bytecodes, unsigned index,
+                   Opcode compact, unsigned compactSlots, Opcode extended) {
+    if (index < compactSlots) {
+        bytecodes.push_back(encode(compact, index));
+        return;
+    }
+    // In the extended descriptor, 01 selects the temporary frame.
+    bytecodes.insert(bytecodes.end(), {encode(extended), static_cast<std::byte>(0x40 | index)});
+}
+
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(whitespace);
     if (first == std::string_view::npos) {
@@ -123,7 +133,7 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
     const auto index = parseSmallInteger(trim(source));
     const auto indexLiteral = heap.newSmallInteger(objects.smallIntegerClass, index);
     constexpr std::array bytecodes{
-        encode(Opcode::pushArgument, 0), encode(Opcode::pushLiteral, 0),
+        encode(Opcode::pushTemporary, 0), encode(Opcode::pushLiteral, 0),
         encode(Opcode::sendOne, 1), returnTop,
     };
     const auto method = heap.newCompiledMethod({}, std::array{indexLiteral, objects.byteAtSelector},
@@ -135,7 +145,7 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
 
 BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                     std::string_view source) {
-    constexpr auto invalidMethod = "Expected a one-argument method ending with a nextByte return";
+    constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     if (readIdentifier(source).empty() || !source.starts_with(':')) {
         throw std::runtime_error(invalidMethod);
     }
@@ -145,27 +155,65 @@ BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
         throw std::runtime_error(invalidMethod);
     }
 
+    std::vector<std::string_view> localNames;
+    if (consumePrefix(source, "|")) {
+        // The Blue Book method header can describe up to 31 slots, including the argument.
+        constexpr unsigned maximumLocals = 30;
+        while (!consumePrefix(source, "|")) {
+            const auto name = readMethodArgument(source);
+            if (name.empty() || name == argument || std::ranges::find(localNames, name) != localNames.end()) {
+                throw std::runtime_error("Invalid temporary declaration in bootstrap method");
+            }
+            if (localNames.size() == maximumLocals) {
+                throw std::runtime_error("Too many temporaries in bootstrap method");
+            }
+            localNames.push_back(name);
+        }
+    }
+
     std::vector<std::byte> bytecodes;
-    while (true) {
-        const auto returns = consumePrefix(source, "^");
-        if (readIdentifier(source) != argument || readIdentifier(source) != "nextByte") {
+    const auto localSlot = [&](std::string_view name) {
+        const auto found = std::ranges::find(localNames, name);
+        if (found == localNames.end()) {
             throw std::runtime_error(invalidMethod);
         }
-        bytecodes.insert(bytecodes.end(), {encode(Opcode::pushArgument, 0), encode(Opcode::sendUnary, 0)});
+        return static_cast<unsigned>(found - localNames.begin()) + 1;
+    };
+    const auto emitExpression = [&](std::string_view name) {
+        if (name == argument) {
+            if (readIdentifier(source) != "nextByte") {
+                throw std::runtime_error(invalidMethod);
+            }
+            bytecodes.insert(bytecodes.end(), {encode(Opcode::pushTemporary), encode(Opcode::sendUnary)});
+            return;
+        }
+        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
+    };
+
+    while (true) {
+        const auto returns = consumePrefix(source, "^");
+        const auto name = readIdentifier(source);
+        if (!returns && consumePrefix(source, ":=")) {
+            const auto slot = localSlot(name);
+            emitExpression(readIdentifier(source));
+            emitTemporary(bytecodes, slot, Opcode::storeAndPopTemporary, 8, Opcode::extendedStoreAndPop);
+        } else {
+            emitExpression(name);
+            bytecodes.push_back(returns ? returnTop : encode(Opcode::popTop));
+        }
 
         const auto hasPeriod = consumePrefix(source, ".");
         if (returns) {
             if (!trim(source).empty()) {
                 throw std::runtime_error(invalidMethod);
             }
-            bytecodes.push_back(returnTop);
-            const auto method = heap.newCompiledMethod({}, std::array{objects.nextByteSelector}, bytecodes);
+            const auto method = heap.newCompiledMethod(
+                {}, std::array{objects.nextByteSelector}, bytecodes, 0, localNames.size() + 1);
             return installBootstrapMethod(heap, method);
         }
         if (!hasPeriod) {
             throw std::runtime_error(invalidMethod);
         }
-        bytecodes.push_back(encode(Opcode::popTop));
     }
 }
 

@@ -41,6 +41,7 @@ public:
     [[nodiscard]] std::optional<bool> asBoolean(Oop object) const;
     // Returns the canonical Boolean installed by the bootstrap, if present.
     [[nodiscard]] std::optional<Oop> booleanObject(bool value) const noexcept;
+    [[nodiscard]] Oop nilObject() const noexcept;
 
     [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
     [[nodiscard]] bool isSmallInteger(Oop object) const;
@@ -57,9 +58,12 @@ public:
     [[nodiscard]] Oop byteWriteBufferContents(Oop buffer);
 
     // Copies the payload into the heap. Primitive number 0 denotes a bytecode-only method.
+    // The temporary count includes argument slots, which occupy the start of the frame.
     [[nodiscard]] Oop newCompiledMethod(Oop klass, std::span<const Oop> literals,
-        std::span<const std::byte> bytecodes, unsigned int primitiveNumber = 0);
+        std::span<const std::byte> bytecodes, unsigned int primitiveNumber = 0,
+        std::size_t temporaryCount = 0);
     [[nodiscard]] unsigned int primitiveNumber(Oop method) const;
+    [[nodiscard]] std::size_t temporaryCount(Oop method) const;
 
     [[nodiscard]] Oop classOf(Oop object) const;
     // Allows classes to refer to each other during bootstrap.
@@ -81,7 +85,8 @@ private:
 
     enum class Format { instance, compiledMethod, smallInteger, string, boolean, byteWriteBuffer };
 
-    struct BooleanObjects {
+    struct SpecialObjects {
+        Oop nilObject;
         Oop trueObject;
         Oop falseObject;
     };
@@ -96,6 +101,7 @@ private:
         unsigned int primitiveNumber;
         std::size_t slotCount;
         std::size_t byteCount;
+        std::size_t temporaryCount = 0;
     };
 
     [[nodiscard]] std::unique_ptr<std::byte[]> allocate(Header metadata) const;
@@ -111,7 +117,7 @@ private:
     std::map<std::pair<std::size_t, std::size_t>, Oop> methods_;
     // Writer payloads grow independently of their fixed heap blocks.
     std::map<std::size_t, std::string> byteBuffers_;
-    std::optional<BooleanObjects> booleanObjects_;
+    std::optional<SpecialObjects> specialObjects_;
 };
 
 } // namespace st80

@@ -1,6 +1,7 @@
 #include "interpreter.hpp"
 #include "primitives.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -8,7 +9,7 @@
 namespace st80 {
 namespace {
 
-enum class PushSource { field, argument, literal };
+enum class PushSource { field, temporary, literal };
 
 bool inOpcodeRange(std::size_t opcode, Opcode start, std::size_t size) {
     const auto first = std::to_underlying(start);
@@ -20,6 +21,10 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
                   std::span<const Oop> arguments) {
     const auto code = heap.bytecodes(method);
     const auto literals = heap.literals(method);
+
+    // The temporary frame begins with the arguments, followed by nil-initialized local slots.
+    std::vector<Oop> temporaries(std::max(arguments.size(), heap.temporaryCount(method)), heap.nilObject());
+    std::ranges::copy(arguments, temporaries.begin());
 
     // Each invocation has its own operand stack. The program counter points to the next byte.
     std::vector<Oop> stack;
@@ -47,8 +52,8 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             }
             stack.push_back(atIndex(heap.fields(receiver), index, "Field index out of range"));
             break;
-        case PushSource::argument:
-            stack.push_back(atIndex(arguments, index, "Argument index out of range"));
+        case PushSource::temporary:
+            stack.push_back(atIndex(temporaries, index, "Temporary index out of range"));
             break;
         case PushSource::literal:
             stack.push_back(atIndex(literals, index, "Literal index out of range"));
@@ -56,6 +61,17 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         default:
             throw std::runtime_error("Unsupported extended push type");
         }
+    };
+
+    const auto storeAndPopTemporary = [&](std::size_t index) {
+        if (index >= temporaries.size()) {
+            throw std::runtime_error("Temporary index out of range");
+        }
+        if (stack.empty()) {
+            throw std::runtime_error("StoreAndPopTemporary requires a value on the stack");
+        }
+        temporaries[index] = stack.back();
+        stack.pop_back();
     };
 
     const auto jumpIfFalse = [&](std::size_t offset) {
@@ -110,12 +126,16 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             pushIndexed(PushSource::field, opcode & 0x0F);
             continue;
         }
-        if (inOpcodeRange(opcode, Opcode::pushArgument, 16)) {
-            pushIndexed(PushSource::argument, opcode & 0x0F);
+        if (inOpcodeRange(opcode, Opcode::pushTemporary, 16)) {
+            pushIndexed(PushSource::temporary, opcode & 0x0F);
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::pushLiteral, 32)) {
             pushIndexed(PushSource::literal, opcode & 0x1F);
+            continue;
+        }
+        if (inOpcodeRange(opcode, Opcode::storeAndPopTemporary, 8)) {
+            storeAndPopTemporary(opcode & 0x07);
             continue;
         }
         if (inOpcodeRange(opcode, Opcode::jumpIfFalse, 8)) {
@@ -162,6 +182,14 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
         case Opcode::extendedPush: {
             const auto descriptor = readByte("Extended push requires a descriptor");
             pushIndexed(static_cast<PushSource>(descriptor >> 6), descriptor & 0x3F);
+            break;
+        }
+        case Opcode::extendedStoreAndPop: {
+            const auto descriptor = readByte("Extended store and pop requires a descriptor");
+            if ((descriptor >> 6) != std::to_underlying(PushSource::temporary)) {
+                throw std::runtime_error("Unsupported extended store and pop type");
+            }
+            storeAndPopTemporary(descriptor & 0x3F);
             break;
         }
         case Opcode::extendedSend: {

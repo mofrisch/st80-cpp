@@ -9,11 +9,13 @@ struct TerminalInput;
 // Blue Book bytecodes. Compact instruction families start at the values listed here.
 enum class Opcode : unsigned char {
     pushField = 0x00,        // Low four bits select the receiver field.
-    pushArgument = 0x10,     // Low four bits select the argument in the temporary frame.
+    pushTemporary = 0x10,    // Low four bits select a slot in the temporary frame.
     pushLiteral = 0x20,      // Low five bits select the literal.
+    storeAndPopTemporary = 0x68, // Low three bits select a slot in the temporary frame.
     pushReceiver = 0x70,
     returnTop = 0x7C,
     extendedPush = 0x80,
+    extendedStoreAndPop = 0x82,
     extendedSend = 0x83,
     doubleExtendedSend = 0x84,
     popTop = 0x87,
