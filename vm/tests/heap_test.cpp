@@ -36,6 +36,15 @@ void initializesInstanceFields() {
     require(heap.fields(instance)[0] == instance, "Writes through the field view must persist");
 }
 
+void storesSmallIntegerWithClass() {
+    Heap heap;
+    const auto smallIntegerClass = heap.newInstance({}, 0);
+    const auto integer = heap.newSmallInteger(smallIntegerClass, 42);
+
+    require(heap.smallIntegerValue(integer) == 42, "SmallInteger must store the value 42");
+    require(heap.classOf(integer) == smallIntegerClass, "SmallInteger class reference was lost");
+}
+
 void storesCompiledMethodPayload() {
     Heap heap;
     const auto klass = heap.newInstance({}, 0);
@@ -100,6 +109,7 @@ int main(int argc, char* argv[]) {
     constexpr std::array cases{
         TestCase{"setsBootstrapClass", setsBootstrapClass},
         TestCase{"initializesInstanceFields", initializesInstanceFields},
+        TestCase{"storesSmallIntegerWithClass", storesSmallIntegerWithClass},
         TestCase{"storesCompiledMethodPayload", storesCompiledMethodPayload},
         TestCase{"allowsEmptyMethodPayload", allowsEmptyMethodPayload},
         TestCase{"keepsPayloadViewsValidAsHeapGrows", keepsPayloadViewsValidAsHeapGrows},

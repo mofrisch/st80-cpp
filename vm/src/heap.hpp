@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -33,6 +34,9 @@ public:
 
     [[nodiscard]] Oop newInstance(Oop klass, std::size_t fieldCount);
 
+    [[nodiscard]] Oop newSmallInteger(Oop klass, std::int64_t value);
+    [[nodiscard]] std::int64_t smallIntegerValue(Oop object) const;
+
     // Copies the payload into the heap. Primitive number 0 denotes a bytecode-only method.
     [[nodiscard]] Oop newCompiledMethod(Oop klass, std::span<const Oop> literals,
         std::span<const std::byte> bytecodes, unsigned int primitiveNumber = 0);
@@ -54,16 +58,17 @@ public:
     [[nodiscard]] std::span<const std::byte> bytecodes(Oop method) const;
 
 private:
-    enum class Format { instance, compiledMethod };
+    enum class Format { instance, compiledMethod, smallInteger };
 
-    // Every block starts with this header, followed by Oop slots and then bytecodes.
+    // Every block starts with this header, followed by Oop slots and then a byte payload.
     // Slots hold instance fields or method literals. Align the header for the slots that follow.
+    // The byte payload holds method bytecodes or a signed integer value.
     struct alignas(Oop) Header {
         Oop klass;
         Format format;
         unsigned int primitiveNumber;
         std::size_t slotCount;
-        std::size_t bytecodeCount;
+        std::size_t byteCount;
     };
 
     [[nodiscard]] std::unique_ptr<std::byte[]> allocate(Header metadata) const;
@@ -72,7 +77,7 @@ private:
 
     static Header& header(std::byte* storage);
     static std::span<Oop> slots(std::byte* storage);
-    static std::span<std::byte> code(std::byte* storage);
+    static std::span<std::byte> bytePayload(std::byte* storage);
 
     // Each block has its own allocation, so growing the handle table leaves payloads in place.
     std::vector<std::unique_ptr<std::byte[]>> objects_;

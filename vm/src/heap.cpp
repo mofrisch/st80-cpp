@@ -1,6 +1,7 @@
 #include "heap.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -13,12 +14,26 @@ Oop Heap::newInstance(Oop klass, std::size_t fieldCount) {
     return Oop(objects_.size());
 }
 
+Oop Heap::newSmallInteger(Oop klass, std::int64_t value) {
+    auto storage = allocate({klass, Format::smallInteger, 0, 0, sizeof(value)});
+    std::memcpy(bytePayload(storage.get()).data(), &value, sizeof(value));
+    objects_.push_back(std::move(storage));
+    return Oop(objects_.size());
+}
+
+std::int64_t Heap::smallIntegerValue(Oop object) const {
+    const auto payload = bytePayload(block(object, Format::smallInteger));
+    std::int64_t value{};
+    std::memcpy(&value, payload.data(), sizeof(value));
+    return value;
+}
+
 Oop Heap::newCompiledMethod(Oop klass, std::span<const Oop> literals,
     std::span<const std::byte> bytecodes, unsigned int primitiveNumber) {
     auto storage = allocate(
         {klass, Format::compiledMethod, primitiveNumber, literals.size(), bytecodes.size()});
     std::ranges::copy(literals, slots(storage.get()).begin());
-    std::ranges::copy(bytecodes, code(storage.get()).begin());
+    std::ranges::copy(bytecodes, bytePayload(storage.get()).begin());
     objects_.push_back(std::move(storage));
     return Oop(objects_.size());
 }
@@ -67,7 +82,7 @@ std::span<const Oop> Heap::literals(Oop method) const {
 }
 
 std::span<const std::byte> Heap::bytecodes(Oop method) const {
-    return code(block(method, Format::compiledMethod));
+    return bytePayload(block(method, Format::compiledMethod));
 }
 
 std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
@@ -78,12 +93,12 @@ std::unique_ptr<std::byte[]> Heap::allocate(Header metadata) const {
 
     // Check the remaining capacity before multiplying the slot count or adding the byte counts.
     constexpr auto capacity = std::numeric_limits<std::size_t>::max() - sizeof(Header);
-    if (metadata.bytecodeCount > capacity ||
-        metadata.slotCount > (capacity - metadata.bytecodeCount) / sizeof(Oop)) {
+    if (metadata.byteCount > capacity ||
+        metadata.slotCount > (capacity - metadata.byteCount) / sizeof(Oop)) {
         throw std::length_error("Smalltalk object size overflow");
     }
 
-    const auto size = sizeof(Header) + metadata.slotCount * sizeof(Oop) + metadata.bytecodeCount;
+    const auto size = sizeof(Header) + metadata.slotCount * sizeof(Oop) + metadata.byteCount;
     auto storage = std::make_unique_for_overwrite<std::byte[]>(size);
 
     // Construct typed objects in the byte buffer and initialize every slot to an empty handle.
@@ -121,11 +136,11 @@ std::span<Oop> Heap::slots(std::byte* storage) {
     return {std::launder(reinterpret_cast<Oop*>(storage + sizeof(Header))), count};
 }
 
-std::span<std::byte> Heap::code(std::byte* storage) {
+std::span<std::byte> Heap::bytePayload(std::byte* storage) {
     const auto& metadata = header(storage);
     return {
         storage + sizeof(Header) + metadata.slotCount * sizeof(Oop),
-        metadata.bytecodeCount
+        metadata.byteCount
     };
 }
 

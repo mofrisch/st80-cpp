@@ -44,6 +44,7 @@ if(BUILD_TESTING)
     add_vm_test_suite(heap
         setsBootstrapClass
         initializesInstanceFields
+        storesSmallIntegerWithClass
         storesCompiledMethodPayload
         allowsEmptyMethodPayload
         keepsPayloadViewsValidAsHeapGrows
