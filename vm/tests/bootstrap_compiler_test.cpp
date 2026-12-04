@@ -791,12 +791,16 @@ void loadsPrintStringFromSmalltalkSource() {
     const auto selector = objects.printStringSelector;
     const auto method = heap.lookupMethod(objects.smallIntegerClass, selector);
     constexpr std::array bytecodes{
-        std::byte{0x21}, std::byte{0xD2}, std::byte{0x68}, // Allocate and store the buffer in temporary zero.
+        std::byte{0x41}, std::byte{0xD2}, std::byte{0x68}, // Read the global ByteWriteBuffer and create a buffer.
         std::byte{0x70}, std::byte{0x10}, std::byte{0xE3}, std::byte{0x87}, // Send self printOn: buffer.
         std::byte{0x10}, std::byte{0xD4}, std::byte{0x7C}, // Return buffer contents.
     };
     if (!method || heap.temporaryCount(*method) != 1 || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
         throw std::runtime_error("Expected the Blue Book bytecodes for unary SmallInteger printString");
+    }
+    const auto literals = heap.literals(*method);
+    if (literals.size() < 2 || heap.findGlobalAssociation("ByteWriteBuffer") != literals[1]) {
+        throw std::runtime_error("The ByteWriteBuffer literal variable must reference its global binding");
     }
 
     constexpr std::array cases{
@@ -921,6 +925,22 @@ void runsSmalltalkReplUntilEof() {
                   "st80v0.1> doppelt\nst80v0.1> 42\n"
                   "st80v0.1> Fehler: Ungültige Methode: Expected a closing parenthesis\n"
                   "st80v0.1> 42\nst80v0.1> "},
+        std::pair{"Smalltalk class == SystemDictionary\n"
+                  "(Smalltalk at: #Smalltalk) == Smalltalk\n"
+                  "Object subclass: #Counter instanceVariableNames: 'value'\n"
+                  "(Smalltalk at: #Counter) == Counter\n"
+                  "Counter compile: 'value: aNumber value := aNumber'\n"
+                  "Counter compile: 'increment value := value + 1. ^value'\n"
+                  "Counter new value: 41; increment",
+                  "st80v0.1> true\nst80v0.1> true\nst80v0.1> Counter\nst80v0.1> true\n"
+                  "st80v0.1> value:\nst80v0.1> increment\nst80v0.1> 42\nst80v0.1> "},
+        std::pair{"Smalltalk at: #CompileTestGlobal put: 41\n"
+                  "SmallInteger compile: 'compileTestGlobal ^CompileTestGlobal'\n"
+                  "1 compileTestGlobal\n"
+                  "Smalltalk at: #CompileTestGlobal put: 42. CompileTestGlobal\n"
+                  "1 compileTestGlobal",
+                  "st80v0.1> 41\nst80v0.1> compileTestGlobal\nst80v0.1> 41\n"
+                  "st80v0.1> 42\nst80v0.1> 42\nst80v0.1> "},
         std::pair{"| x | x := 3. x * 14.\n| x | x := 1. (x + .\n"
                   "| x | x := #(16r2A). x first\nx\n4. 7",
                   "st80v0.1> 42\nst80v0.1> Fehler: Ungültiger Ausdruck\n"
@@ -948,6 +968,30 @@ void distinguishesUnaryAndKeywordPrintDigitSelectors() {
     if (selector == objects.printDigitOnSelector) {
         throw std::runtime_error("A unary printDigitOn selector must differ from printDigitOn:");
     }
+}
+
+void compilesExtendedGlobalReferences() {
+    Heap heap;
+    if (heap.findGlobalAssociation("Smalltalk")) {
+        throw std::runtime_error("Global bindings must become available during bootstrap");
+    }
+    const auto objects = st80::bootstrap(heap);
+    std::string source;
+    for (unsigned index = 0; index < 32; ++index) {
+        source += "1. ";
+    }
+    source += "Object";
+
+    const auto method = st80::compileBootstrapExpression(heap, objects, source);
+    const auto code = heap.bytecodes(method);
+    const auto literals = heap.literals(method);
+    constexpr std::array lastInstruction{std::byte{0x80}, std::byte{0xE0}, std::byte{0x7C}};
+    if (code.size() < lastInstruction.size() ||
+        !std::ranges::equal(code.last(lastInstruction.size()), lastInstruction) ||
+        literals.size() != 33 || heap.findGlobalAssociation("Object") != literals[32]) {
+        throw std::runtime_error("An extended global push must use the canonical Association at literal index 32");
+    }
+    expectResult(heap, method, objects.objectClass, "An extended global push must read the Association's value");
 }
 
 void resolvesLocalsBeforeBootstrapClassNames() {
@@ -1508,6 +1552,7 @@ int main(int argc, char* argv[]) {
         TestCase{"runsOneReplTurn", runsOneReplTurn},
         TestCase{"runsSmalltalkReplUntilEof", runsSmalltalkReplUntilEof},
         TestCase{"distinguishesUnaryAndKeywordPrintDigitSelectors", distinguishesUnaryAndKeywordPrintDigitSelectors},
+        TestCase{"compilesExtendedGlobalReferences", compilesExtendedGlobalReferences},
         TestCase{"resolvesLocalsBeforeBootstrapClassNames", resolvesLocalsBeforeBootstrapClassNames},
         TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},
         TestCase{"compilesIfTrueNilGuardInsideWhileTrue", compilesIfTrueNilGuardInsideWhileTrue},

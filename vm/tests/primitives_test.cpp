@@ -19,7 +19,9 @@ namespace {
 
 using st80::Heap;
 using st80::test::expectResult;
+using st80::test::literalAt;
 using st80::test::returnLiteral;
+using st80::test::returnTop;
 using st80::test::sendOneAndReturn;
 using st80::test::sendUnaryAndReturn;
 
@@ -839,6 +841,140 @@ void rejectsInvalidBootstrapCompileInvocations() {
     }, "Ungültige Methode: Expected a closing parenthesis");
 }
 
+st80::Oop subclassSend(Heap& heap, st80::Oop superclass, st80::Oop name, st80::Oop instanceVariables) {
+    const auto subclass = heap.findSymbol("subclass:instanceVariableNames:").value();
+    constexpr std::array sendTwoAndReturn{
+        literalAt(0), literalAt(1), literalAt(2), std::byte{0xF3}, returnTop,
+    };
+    return heap.newCompiledMethod({}, std::array{superclass, name, instanceVariables, subclass}, sendTwoAndReturn);
+}
+
+void definesSubclassesWithInheritedFieldsAndMetaclasses() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto parent = st80::executeMethod(heap, subclassSend(
+        heap, objects.objectClass, heap.internSymbol("RuntimeParent"),
+        heap.newString(objects.stringClass, "parentValue")));
+    const auto child = st80::executeMethod(heap, subclassSend(
+        heap, parent, heap.internSymbol("RuntimeChild"), heap.newString(objects.stringClass, "childValue")));
+    const auto metaclass = heap.classOf(child);
+    if (heap.findClass("RuntimeChild") != child || heap.superclassOf(child) != parent ||
+        heap.findClass("RuntimeChild class") != metaclass ||
+        heap.superclassOf(metaclass) != heap.classOf(parent) ||
+        heap.classOf(metaclass) != heap.findClass("Metaclass").value()) {
+        throw std::runtime_error("A new class and its metaclass must extend their respective inheritance chains");
+    }
+
+    const auto names = heap.instanceVariableNames(child);
+    if (names.size() != 2 || names[0] != "parentValue" || names[1] != "childValue") {
+        throw std::runtime_error("The subclass layout must retain inherited slots before its own");
+    }
+    const auto create = st80::compileBootstrapExpression(heap, objects, "RuntimeChild new");
+    const auto instance = st80::executeMethod(heap, create);
+    const auto fields = heap.fields(instance);
+    if (heap.classOf(instance) != child || fields.size() != 2 ||
+        fields[0] != objects.nilObject || fields[1] != objects.nilObject) {
+        throw std::runtime_error("Instances of the newly bound class must initialize all slots to nil");
+    }
+
+    const auto lookup = st80::compileBootstrapExpression(heap, objects, "Smalltalk at: #RuntimeChild");
+    if (st80::executeMethod(heap, lookup) != child) {
+        throw std::runtime_error("The Smalltalk binding must identify the newly created class");
+    }
+}
+
+void rejectsClassDefinitionsWithoutChangingBindings() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto parentName = heap.internSymbol("RuntimeParent");
+    const auto inherited = heap.newString(objects.stringClass, "inherited");
+    const auto parent = st80::executeMethod(heap, subclassSend(heap, objects.objectClass, parentName, inherited));
+    const auto originalMetaclass = heap.classOf(parent);
+
+    const auto stored = [&](std::string_view name, std::string_view selector) {
+        const auto lookup = st80::compileBootstrapExpression(
+            heap, objects, std::string{"Smalltalk "} + std::string{selector} + " #'" + std::string{name} + "'");
+        return st80::executeMethod(heap, lookup);
+    };
+    const auto reject = [&](std::string_view name, std::string_view fields,
+                            std::string_view diagnostic = "Ungültige Klassendefinition: ") {
+        const auto send = subclassSend(heap, parent, heap.internSymbol(name), heap.newString(objects.stringClass, fields));
+        try {
+            static_cast<void>(st80::executeMethod(heap, send));
+        } catch (const std::runtime_error& error) {
+            if (std::string_view{error.what()}.starts_with(diagnostic)) {
+                return;
+            }
+            throw;
+        }
+        throw std::runtime_error("Expected the runtime subclass definition to fail");
+    };
+
+    constexpr std::array invalidDefinitions{
+        std::pair{"", "valid"},
+        std::pair{"1Counter", "valid"},
+        std::pair{"lowercaseClass", "valid"},
+        std::pair{"Counter With Space", "valid"},
+        std::pair{"RepeatedSlot", "value value"},
+        std::pair{"InheritedSlot", "valid inherited"},
+        std::pair{"InvalidSlot", "nil"},
+    };
+    for (const auto& [name, fields] : invalidDefinitions) {
+        reject(name, fields);
+        if (heap.findClass(name) || heap.findClass(std::string{name} + " class") ||
+            stored(name, "includesKey:") != objects.falseObject) {
+            throw std::runtime_error("Rejecting a subclass must leave no class, metaclass, or Smalltalk binding");
+        }
+    }
+
+    reject("RuntimeParent", "other", "Globaler Name bereits vergeben");
+    const auto parentFields = heap.instanceVariableNames(parent);
+    if (heap.findClass("RuntimeParent") != parent ||
+        heap.findClass("RuntimeParent class") != originalMetaclass ||
+        stored("RuntimeParent", "at:") != parent ||
+        parentFields.size() != 1 || parentFields.front() != "inherited") {
+        throw std::runtime_error("Rejecting a duplicate class name must preserve the existing definition");
+    }
+
+    const auto bind = st80::compileBootstrapExpression(heap, objects, "Smalltalk at: #Occupied put: 41");
+    const auto occupiedValue = st80::executeMethod(heap, bind);
+    reject("Occupied", "", "Globaler Name bereits vergeben");
+    if (heap.findClass("Occupied") || heap.findClass("Occupied class") || stored("Occupied", "at:") != occupiedValue) {
+        throw std::runtime_error("A global name bound to a value must not be taken by a new class");
+    }
+}
+
+void declinesInvalidBootstrapSubclassInvocations() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto name = heap.internSymbol("RuntimeClass");
+    const auto names = heap.newString(objects.stringClass, "value");
+    const auto basicSubclass = heap.findSymbol("basicSubclass:instanceVariableNames:").value();
+    const auto method = heap.lookupMethod(heap.classOf(objects.objectClass), basicSubclass).value();
+    constexpr auto primitive = st80::Primitive::bootstrapDefineSubclass;
+    const std::array valid{name, names};
+
+    const auto trySubclass = [&](st80::Oop receiver, std::span<const st80::Oop> arguments) {
+        return st80::tryPrimitive(heap, &heap, primitive, receiver, arguments, nullptr, nullptr, method);
+    };
+    if (heap.primitiveNumber(method) != std::to_underlying(primitive) ||
+        trySubclass(objects.objectClass, {}) || trySubclass(objects.nilObject, valid) ||
+        trySubclass(objects.objectClass, std::array{names, names}) ||
+        trySubclass(objects.objectClass, std::array{name, objects.nilObject})) {
+        throw std::runtime_error("Class creation primitive must require a class, Symbol name, and String layout");
+    }
+    expectPrimitiveError([&] {
+        static_cast<void>(st80::tryPrimitive(
+            heap, nullptr, primitive, objects.objectClass, valid, nullptr, nullptr, method));
+    }, "Class subclass: requires a mutable heap");
+    expectPrimitiveError([&] {
+        static_cast<void>(trySubclass(heap.classOf(objects.objectClass), valid));
+    }, "Ungültige Klassendefinition: Expected an ordinary superclass");
+    if (heap.findClass("RuntimeClass")) {
+        throw std::runtime_error("A rejected primitive call must not create the class");
+    }
+}
+
 void returnsInvalidExpressionForRejectedSource() {
     Heap heap;
     const auto objects = st80::bootstrap(heap);
@@ -1197,6 +1333,9 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidBootstrapEvaluateInvocation", rejectsInvalidBootstrapEvaluateInvocation},
         TestCase{"compilesMethodsInTheReceivingClass", compilesMethodsInTheReceivingClass},
         TestCase{"rejectsInvalidBootstrapCompileInvocations", rejectsInvalidBootstrapCompileInvocations},
+        TestCase{"definesSubclassesWithInheritedFieldsAndMetaclasses", definesSubclassesWithInheritedFieldsAndMetaclasses},
+        TestCase{"rejectsClassDefinitionsWithoutChangingBindings", rejectsClassDefinitionsWithoutChangingBindings},
+        TestCase{"declinesInvalidBootstrapSubclassInvocations", declinesInvalidBootstrapSubclassInvocations},
         TestCase{"returnsInvalidExpressionForRejectedSource", returnsInvalidExpressionForRejectedSource},
         TestCase{"propagatesBootstrapEvaluationRuntimeErrors", propagatesBootstrapEvaluationRuntimeErrors},
         TestCase{"returnsSmalltalkErrorsWithTheirOriginalMessage", returnsSmalltalkErrorsWithTheirOriginalMessage},

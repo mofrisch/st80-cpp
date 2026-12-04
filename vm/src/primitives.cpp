@@ -613,6 +613,24 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             throw SmalltalkError(allocationHeap->newString(objects.stringClass, text), text);
         }
     }
+    case Primitive::bootstrapDefineSubclass: {
+        if (arguments.size() != 2 || !heap.isClass(receiver) || heap.nilObject() == Oop{} ||
+            !heap.isSymbol(arguments[0]) || !heap.isString(arguments[1])) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("Class subclass: requires a mutable heap");
+        }
+
+        try {
+            return defineBootstrapSubclass(*allocationHeap, receiver, heap.stringValue(arguments[0]),
+                                           heap.stringValue(arguments[1]));
+        } catch (const BootstrapSourceError& error) {
+            const auto text = std::string{"Ungültige Klassendefinition: "} + error.what();
+            const auto stringClass = heap.findClass("String").value();
+            throw SmalltalkError(allocationHeap->newString(stringClass, text), text);
+        }
+    }
     case Primitive::none:
     default:
         return std::nullopt;

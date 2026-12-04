@@ -52,11 +52,12 @@ void emitTemporary(std::vector<std::byte>& bytecodes, unsigned index,
     bytecodes.insert(bytecodes.end(), {encode(extended), static_cast<std::byte>(0x40 | index)});
 }
 
-void emitPushLiteral(std::vector<std::byte>& bytecodes, unsigned index) {
+void emitPushLiteral(std::vector<std::byte>& bytecodes, unsigned index, bool variable = false) {
     if (index < 32) {
-        bytecodes.push_back(encode(Opcode::pushLiteral, index));
+        bytecodes.push_back(encode(variable ? Opcode::pushLiteralVariable : Opcode::pushLiteral, index));
     } else {
-        bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush), static_cast<std::byte>(0x80 | index)});
+        const auto descriptor = (variable ? 0xC0 : 0x80) | index;
+        bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush), static_cast<std::byte>(descriptor)});
     }
 }
 
@@ -138,6 +139,36 @@ std::string_view readMethodArgument(std::string_view& source) {
     return std::ranges::find(reserved, argument) == reserved.end() ? argument : std::string_view{};
 }
 
+std::vector<std::string_view> readInstanceVariableNames(std::string_view source) {
+    std::vector<std::string_view> variables;
+    while (!trim(source).empty()) {
+        const auto variable = readMethodArgument(source);
+        if (variable.empty()) {
+            throw BootstrapSourceError("Invalid instance variable declaration");
+        }
+        variables.push_back(variable);
+    }
+    return variables;
+}
+
+std::string checkedMetaclassName(const Heap& heap, std::string_view name) {
+    if (heap.findClass(name)) {
+        throw BootstrapSourceError("Duplicate class declaration: " + std::string{name});
+    }
+    auto metaclassName = std::string{name} + " class";
+    if (heap.findClass(metaclassName)) {
+        throw BootstrapSourceError("Duplicate metaclass: " + metaclassName);
+    }
+    return metaclassName;
+}
+
+void createMetaclass(Heap& heap, Oop klass, std::string_view name, Oop classClass, Oop metaclassClass) {
+    const auto superclass = heap.superclassOf(klass);
+    const auto metaclassSuperclass = superclass == Oop{} ? classClass : heap.classOf(superclass);
+    const auto metaclass = heap.newClass(name, metaclassClass, metaclassSuperclass);
+    heap.setClass(klass, metaclass);
+}
+
 Oop installOnClass(Heap& heap, Oop klass, Oop method, Oop selector) {
     heap.installMethod(klass, selector, method);
     return selector;
@@ -189,25 +220,15 @@ void loadBootstrapClasses(Heap& heap, std::string_view source, std::span<const s
                 throw BootstrapSourceError("Expected a String of instance variable names");
             }
             variableText = readQuotedText(source);
-            auto remaining = std::string_view{variableText};
-            while (!trim(remaining).empty()) {
-                const auto variable = readMethodArgument(remaining);
-                if (variable.empty()) {
-                    throw BootstrapSourceError("Invalid instance variable declaration");
-                }
-                variables.push_back(variable);
-            }
+            variables = readInstanceVariableNames(variableText);
         }
         if (name.empty() || readIdentifier(spelling) != name || !consumePrefix(source, ".")) {
             throw BootstrapSourceError(invalidDeclaration);
         }
-        if (heap.findClass(name) || layouts.contains(name)) {
+        if (layouts.contains(name)) {
             throw BootstrapSourceError("Duplicate class declaration: " + std::string{name});
         }
-        auto metaclass = std::string{name} + " class";
-        if (heap.findClass(metaclass)) {
-            throw BootstrapSourceError("Duplicate metaclass: " + metaclass);
-        }
+        auto metaclass = checkedMetaclassName(heap, name);
         Heap::ClassLayout inherited;
         if (superclass != "nil") {
             if (const auto pending = layouts.find(superclass); pending != layouts.end()) {
@@ -248,11 +269,41 @@ void loadBootstrapClasses(Heap& heap, std::string_view source, std::span<const s
     const auto metaclassClass = heap.findClass("Metaclass").value();
     for (const auto& declaration : declarations) {
         const auto klass = heap.findClass(declaration.name).value();
-        const auto superclass = heap.superclassOf(klass);
-        const auto metaclassSuperclass = superclass == Oop{} ? classClass : heap.classOf(superclass);
-        const auto metaclass = heap.newClass(declaration.metaclass, metaclassClass, metaclassSuperclass);
-        heap.setClass(klass, metaclass);
+        createMetaclass(heap, klass, declaration.metaclass, classClass, metaclassClass);
     }
+}
+
+Oop defineBootstrapSubclass(Heap& heap, Oop superclass, std::string_view name,
+                           std::string_view instanceVariables) {
+    auto spelling = name;
+    if (name.empty() || name.front() < 'A' || name.front() > 'Z' || readIdentifier(spelling) != name) {
+        throw BootstrapSourceError("Expected an uppercase class name");
+    }
+
+    const auto classClass = heap.findClass("Class");
+    const auto metaclassClass = heap.findClass("Metaclass");
+    if (!classClass || !metaclassClass || !heap.isClass(superclass)) {
+        throw BootstrapSourceError("Expected an ordinary superclass");
+    }
+    const auto superclassMetaclass = heap.findClass(std::string{heap.className(superclass)} + " class");
+    if (!superclassMetaclass || heap.classOf(superclass) != *superclassMetaclass ||
+        heap.classOf(*superclassMetaclass) != *metaclassClass) {
+        throw BootstrapSourceError("Expected an ordinary superclass");
+    }
+
+    const auto metaclassName = checkedMetaclassName(heap, name);
+    const auto variables = readInstanceVariableNames(instanceVariables);
+    Heap::ClassLayout layout;
+    try {
+        layout = Heap::extendClassLayout(heap.classLayout(superclass), variables, std::nullopt);
+    } catch (const std::invalid_argument& error) {
+        throw BootstrapSourceError(error.what());
+    }
+
+    const auto klass = heap.newClass(name, {}, superclass);
+    heap.installClassLayout(klass, std::move(layout));
+    createMetaclass(heap, klass, metaclassName, *classClass, *metaclassClass);
+    return klass;
 }
 
 BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
@@ -534,6 +585,8 @@ CompiledBootstrapMethod compileBootstrapMethod(Heap& heap, const BootstrapObject
             } else {
                 bytecodes.insert(bytecodes.end(), {encode(Opcode::extendedPush), static_cast<std::byte>(*field)});
             }
+        } else if (const auto association = heap.findGlobalAssociation(name)) {
+            emitPushLiteral(bytecodes, objectLiteral({*association}), true);
         } else if (const auto klass = heap.findClass(name)) {
             emitPushLiteral(bytecodes, objectLiteral({*klass}));
         } else {
@@ -1056,6 +1109,10 @@ private:
         if (!name.empty()) {
             if (const auto constant = literalConstant(objects_, name); constant != Oop{}) {
                 emitPushLiteral(bytecodes_, objectLiteral({constant}));
+                return;
+            }
+            if (const auto association = heap_.findGlobalAssociation(name)) {
+                emitPushLiteral(bytecodes_, objectLiteral({*association}), true);
                 return;
             }
             if (const auto klass = heap_.findClass(name)) {

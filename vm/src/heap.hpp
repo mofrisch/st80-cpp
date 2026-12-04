@@ -43,6 +43,7 @@ public:
     [[nodiscard]] Oop newClass(std::string_view name, Oop klass, Oop superclass = {},
                                std::size_t fieldCount = 0);
     [[nodiscard]] std::optional<Oop> findClass(std::string_view name) const;
+    [[nodiscard]] std::optional<Oop> findGlobalAssociation(std::string_view name) const;
     [[nodiscard]] bool isClass(Oop object) const;
     [[nodiscard]] std::string_view className(Oop object) const;
     [[nodiscard]] Oop superclassOf(Oop klass) const;
@@ -119,6 +120,7 @@ public:
 private:
     friend BootstrapObjects bootstrap(Heap& heap);
     friend void loadBootstrapClasses(Heap&, std::string_view, std::span<const std::string_view>);
+    friend Oop defineBootstrapSubclass(Heap&, Oop, std::string_view, std::string_view);
 
     enum class Format {
         instance, indexedPointers, byteStorage, wordStorage, classObject,
@@ -140,6 +142,7 @@ private:
         Oop trueObject;
         Oop falseObject;
         Oop invalidExpression;
+        Oop systemDictionary;
         std::array<Oop, 4> smallIntegerConstants;
         std::array<Oop, 256> characters;
     };

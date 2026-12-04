@@ -2,6 +2,7 @@
 #include "KernelMethods.hpp"
 #include "bootstrap_compiler.hpp"
 
+#include <algorithm>
 #include <string>
 
 namespace st80 {
@@ -11,7 +12,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         constexpr std::string_view requiredClasses[]{
             "Object", "Magnitude", "Boolean", "SmallInteger", "UndefinedObject", "True", "False", "String",
             "TerminalInput", "TerminalOutput", "InvalidExpression", "ByteWriteBuffer", "Symbol", "CompiledMethod",
-            "Character", "Array", "Message", "EvaluationError",
+            "Character", "Array", "Message", "EvaluationError", "SystemDictionary", "Association",
         };
         loadBootstrapClasses(heap, kernelHierarchy, requiredClasses);
         const auto smallIntegerClass = heap.findClass("SmallInteger").value();
@@ -28,12 +29,39 @@ BootstrapObjects bootstrap(Heap& heap) {
             .trueObject = heap.newBoolean(heap.findClass("True").value(), true),
             .falseObject = heap.newBoolean(heap.findClass("False").value(), false),
             .invalidExpression = heap.newInstance(heap.findClass("InvalidExpression").value(), 0),
+            .systemDictionary = {},
             .smallIntegerConstants = {
                 heap.newSmallInteger(smallIntegerClass, -1), heap.newSmallInteger(smallIntegerClass, 0),
                 heap.newSmallInteger(smallIntegerClass, 1), heap.newSmallInteger(smallIntegerClass, 2),
             },
             .characters = characters,
         };
+
+        const auto isClassGlobal = [](const auto& entry) {
+            return !entry.first.ends_with(" class") && entry.first != "Smalltalk";
+        };
+        const auto bindingCount = static_cast<std::size_t>(
+            std::ranges::count_if(heap.namedClasses_, isClassGlobal)) + 1;
+        const auto systemClass = heap.findClass("SystemDictionary").value();
+        const auto system = heap.instantiate(systemClass, bindingCount).value();
+        const auto associationClass = heap.findClass("Association").value();
+        auto entry = heap.storagePointers(heap.block(system), false).begin();
+        const auto bind = [&](std::string_view name, Oop value) {
+            const auto association = heap.instantiate(associationClass).value();
+            const auto fields = heap.fields(association);
+            fields[0] = heap.internSymbol(name);
+            fields[1] = value;
+            *entry++ = association;
+        };
+        // Seed the packed Dictionary before compiling methods that reference these bindings.
+        bind("Smalltalk", system);
+        for (const auto& klass : heap.namedClasses_) {
+            if (isClassGlobal(klass)) {
+                bind(klass.first, klass.second);
+            }
+        }
+        heap.fields(system).front() = heap.newSmallIntegerFromSize(bindingCount);
+        heap.specialObjects_->systemDictionary = system;
     }
     const auto& special = *heap.specialObjects_;
 

@@ -71,6 +71,10 @@ struct BootstrapMethod {
 void loadBootstrapClasses(Heap& heap, std::string_view source,
                           std::span<const std::string_view> requiredClasses = {});
 
+// Creates a subclass and its metaclass after validating the complete declaration.
+[[nodiscard]] Oop defineBootstrapSubclass(Heap& heap, Oop superclass, std::string_view name,
+                                          std::string_view instanceVariables);
+
 // Installs a firstByteOf: method whose body returns its argument's byte at a literal index.
 [[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
                                                     std::string_view source);

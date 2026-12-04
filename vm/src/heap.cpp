@@ -48,6 +48,27 @@ std::optional<Oop> Heap::findClass(std::string_view name) const {
     return found == namedClasses_.end() ? std::nullopt : std::optional{found->second};
 }
 
+std::optional<Oop> Heap::findGlobalAssociation(std::string_view name) const {
+    if (!specialObjects_ || specialObjects_->systemDictionary == Oop{}) {
+        return std::nullopt;
+    }
+    const auto key = findSymbol(name);
+    if (!key) {
+        return std::nullopt;
+    }
+
+    // A SystemDictionary uses Dictionary's indexed slots to hold its Associations.
+    const auto associationClass = findClass("Association").value();
+    const auto entries = storagePointers(block(specialObjects_->systemDictionary), false);
+    for (const auto association : entries) {
+        if (association != Oop{} && classOf(association) == associationClass &&
+            fields(association).front() == *key) {
+            return association;
+        }
+    }
+    return std::nullopt;
+}
+
 bool Heap::isClass(Oop object) const {
     return object != Oop{} && header(block(object)).format == Format::classObject;
 }
