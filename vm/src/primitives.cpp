@@ -4,6 +4,7 @@
 #include <istream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace st80 {
 
@@ -53,6 +54,24 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
             return input->nilObject;
         }
         throw std::runtime_error("nextByte failed to read from the input stream");
+    }
+    case Primitive::stringByteAt: {
+        if (arguments.size() != 1 || !heap.isString(receiver) ||
+            !heap.isSmallInteger(arguments.front())) {
+            return std::nullopt;
+        }
+        if (allocationHeap == nullptr) {
+            throw std::runtime_error("String byteAt: requires a mutable heap");
+        }
+
+        const auto index = heap.smallIntegerValue(arguments.front());
+        const auto bytes = heap.stringValue(receiver);
+        // Check the one-based index before converting it to a byte offset.
+        if (index < 1 || std::cmp_greater(index, bytes.size())) {
+            throw std::out_of_range("String byteAt: index out of range");
+        }
+        const auto byte = static_cast<unsigned char>(bytes[static_cast<std::size_t>(index - 1)]);
+        return allocationHeap->newSmallInteger(heap.classOf(arguments.front()), byte);
     }
     case Primitive::none:
     default:

@@ -6,7 +6,17 @@
 
 namespace st80 {
 
-// Compiles a decimal SmallInteger literal, a send of yourself, or a sum of two literals.
+struct BootstrapScanner {
+    Oop receiver;
+    Oop firstByteOfSelector;
+};
+
+// Installs a firstByteOf: method whose body returns its argument's byte at a literal index.
+[[nodiscard]] BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
+                                                    std::string_view source);
+
+// Compiles integer literals, yourself, addition, and ifTrue: on a Boolean literal.
+// An ifTrue: block contains a single decimal SmallInteger literal.
 [[nodiscard]] Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                              std::string_view source);
 

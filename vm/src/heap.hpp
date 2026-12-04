@@ -43,6 +43,7 @@ public:
     [[nodiscard]] std::int64_t smallIntegerValue(Oop object) const;
 
     [[nodiscard]] Oop newString(Oop klass, std::string_view text);
+    [[nodiscard]] bool isString(Oop object) const;
     // The returned view refers to the heap's own copy and remains valid until heap destruction.
     [[nodiscard]] std::string_view stringValue(Oop object) const;
 

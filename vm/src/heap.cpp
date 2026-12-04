@@ -57,6 +57,10 @@ Oop Heap::newString(Oop klass, std::string_view text) {
     return Oop(objects_.size());
 }
 
+bool Heap::isString(Oop object) const {
+    return object != Oop{} && header(block(object)).format == Format::string;
+}
+
 std::string_view Heap::stringValue(Oop object) const {
     const auto payload = bytePayload(block(object, Format::string));
     return {reinterpret_cast<const char*>(payload.data()), payload.size()};

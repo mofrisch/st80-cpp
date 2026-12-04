@@ -199,6 +199,81 @@ void rejectsInvalidNextByteInvocation() {
     }
 }
 
+void readsUnsignedStringBytes() {
+    Heap heap;
+    const auto integerClass = heap.newInstance({}, 0);
+    constexpr std::array bytes{'\0', '\xff'};
+    const auto receiver = heap.newString({}, std::string_view{bytes.data(), bytes.size()});
+
+    for (std::size_t offset = 0; offset < bytes.size(); ++offset) {
+        const auto index = heap.newSmallInteger(integerClass, static_cast<std::int64_t>(offset + 1));
+        const auto result = st80::tryPrimitive(
+            heap, &heap, st80::Primitive::stringByteAt, receiver, std::array{index});
+        if (!result || heap.classOf(*result) != integerClass ||
+            heap.smallIntegerValue(*result) != static_cast<unsigned char>(bytes[offset])) {
+            throw std::runtime_error("String byteAt: must return an unsigned byte as a SmallInteger");
+        }
+    }
+}
+
+void declinesStringByteAtForInvalidOperands() {
+    Heap heap;
+    const auto receiver = heap.newString({}, "42");
+    const auto index = heap.newSmallInteger({}, 1);
+    const auto ordinaryObject = heap.newInstance({}, 0);
+    constexpr auto byteAt = st80::Primitive::stringByteAt;
+
+    if (st80::tryPrimitive(heap, &heap, byteAt, receiver, {}) ||
+        st80::tryPrimitive(heap, &heap, byteAt, receiver, std::array{index, index})) {
+        throw std::runtime_error("String byteAt: must decline an incorrect argument count");
+    }
+    if (st80::tryPrimitive(heap, &heap, byteAt, ordinaryObject, std::array{index}) ||
+        st80::tryPrimitive(heap, &heap, byteAt, st80::Oop{}, std::array{index})) {
+        throw std::runtime_error("String byteAt: must decline a non-string receiver");
+    }
+    if (st80::tryPrimitive(heap, &heap, byteAt, receiver, std::array{ordinaryObject})) {
+        throw std::runtime_error("String byteAt: must decline a non-integer index");
+    }
+}
+
+void rejectsOutOfBoundsStringByteAt() {
+    Heap heap;
+    const auto receiver = heap.newString({}, "42");
+    constexpr std::array indices{std::numeric_limits<std::int64_t>::min(), std::int64_t{0},
+                                 std::int64_t{3}, std::numeric_limits<std::int64_t>::max()};
+
+    for (const auto value : indices) {
+        const auto index = heap.newSmallInteger({}, value);
+        try {
+            static_cast<void>(st80::tryPrimitive(
+                heap, &heap, st80::Primitive::stringByteAt, receiver, std::array{index}));
+        } catch (const std::out_of_range& error) {
+            if (std::string_view{error.what()} == "String byteAt: index out of range") {
+                continue;
+            }
+            throw;
+        }
+        throw std::runtime_error("String byteAt: accepted an out-of-range index");
+    }
+}
+
+void rejectsStringByteAtOnReadOnlyHeap() {
+    Heap heap;
+    const auto receiver = heap.newString({}, "42");
+    const auto index = heap.newSmallInteger({}, 1);
+
+    try {
+        static_cast<void>(st80::tryPrimitive(
+            heap, nullptr, st80::Primitive::stringByteAt, receiver, std::array{index}));
+    } catch (const std::runtime_error& error) {
+        if (std::string_view{error.what()} == "String byteAt: requires a mutable heap") {
+            return;
+        }
+        throw;
+    }
+    throw std::runtime_error("Expected String byteAt: to require a mutable heap");
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -213,6 +288,10 @@ int main(int argc, char* argv[]) {
         TestCase{"readsBytesAndReturnsNilAtEndOfInput", readsBytesAndReturnsNilAtEndOfInput},
         TestCase{"rejectsNextByteOnFailedInput", rejectsNextByteOnFailedInput},
         TestCase{"rejectsInvalidNextByteInvocation", rejectsInvalidNextByteInvocation},
+        TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
+        TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
+        TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},
+        TestCase{"rejectsStringByteAtOnReadOnlyHeap", rejectsStringByteAtOnReadOnlyHeap},
     };
     return st80::test::runTests(argc, argv, cases);
 }

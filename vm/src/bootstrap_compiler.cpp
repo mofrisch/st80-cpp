@@ -12,6 +12,9 @@ namespace st80 {
 namespace {
 
 constexpr std::string_view whitespace = " \t\r\n\f\v";
+constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
+constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
+constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
 
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(whitespace);
@@ -19,6 +22,23 @@ std::string_view trim(std::string_view text) {
         return {};
     }
     return text.substr(first, text.find_last_not_of(whitespace) - first + 1);
+}
+
+bool consumePrefix(std::string_view& source, std::string_view prefix) {
+    source = trim(source);
+    if (!source.starts_with(prefix)) {
+        return false;
+    }
+    source.remove_prefix(prefix.size());
+    return true;
+}
+
+std::string_view readIdentifier(std::string_view& source) {
+    constexpr std::string_view characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    source = trim(source);
+    const auto identifier = source.substr(0, source.find_first_not_of(characters));
+    source.remove_prefix(identifier.size());
+    return identifier;
 }
 
 std::int64_t parseSmallInteger(std::string_view literal) {
@@ -38,23 +58,83 @@ std::int64_t parseSmallInteger(std::string_view literal) {
     return value;
 }
 
+Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
+                  std::string_view message) {
+    constexpr std::string_view selector = "ifTrue:";
+    if (!message.starts_with(selector)) {
+        throw std::runtime_error("Expected ifTrue: after the Boolean literal");
+    }
+
+    const auto block = trim(message.substr(selector.size()));
+    if (!block.starts_with('[') || !block.ends_with(']')) {
+        throw std::runtime_error("Expected a bracketed block after ifTrue:");
+    }
+    const auto value = parseSmallInteger(trim(block.substr(1, block.size() - 2)));
+    const auto result = heap.newSmallInteger(objects.smallIntegerClass, value);
+
+    constexpr auto jumpIfFalse = static_cast<std::byte>(Opcode::jumpIfFalse);
+    // Skip the two bytes of pushLiteral and the single byte of returnTop.
+    constexpr std::byte skipTrueBranch{3};
+    constexpr std::array bytecodes{
+        pushLiteral, std::byte{0}, jumpIfFalse, skipTrueBranch,
+        pushLiteral, std::byte{1}, returnTop,
+        pushLiteral, std::byte{2}, returnTop,
+    };
+    return heap.newCompiledMethod({}, std::array{condition, result, objects.nilObject}, bytecodes);
+}
+
 } // namespace
+
+BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& objects,
+                                     std::string_view source) {
+    constexpr auto invalidMethod = "Expected firstByteOf: with an argument and a byteAt: return";
+    if (!consumePrefix(source, "firstByteOf:")) {
+        throw std::runtime_error(invalidMethod);
+    }
+
+    constexpr std::string_view digits = "0123456789";
+    constexpr std::array<std::string_view, 5> reserved{"self", "super", "true", "false", "nil"};
+    const auto argument = readIdentifier(source);
+    if (argument.empty() || digits.contains(argument.front()) ||
+        std::ranges::find(reserved, argument) != reserved.end() || !consumePrefix(source, "^") ||
+        readIdentifier(source) != argument || !consumePrefix(source, "byteAt:")) {
+        throw std::runtime_error(invalidMethod);
+    }
+
+    const auto index = parseSmallInteger(trim(source));
+    const auto indexLiteral = heap.newSmallInteger(objects.smallIntegerClass, index);
+    constexpr auto pushArgument = static_cast<std::byte>(Opcode::pushArgument);
+    constexpr std::array bytecodes{
+        pushArgument, std::byte{0}, pushLiteral, std::byte{0}, sendOne, std::byte{1}, returnTop,
+    };
+    const auto method = heap.newCompiledMethod({}, std::array{indexLiteral, objects.byteAtSelector},
+                                               bytecodes);
+
+    const auto scannerClass = heap.newInstance({}, 0);
+    const auto receiver = heap.newInstance(scannerClass, 0);
+    const auto firstByteOfSelector = heap.newInstance({}, 0);
+    heap.installMethod(scannerClass, firstByteOfSelector, method);
+    return {receiver, firstByteOfSelector};
+}
 
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
                                std::string_view source) {
     source = trim(source);
     const auto separator = std::min(source.find_first_of(whitespace), source.find('+'));
-    const auto value = parseSmallInteger(source.substr(0, separator));
+    const auto receiverLiteral = source.substr(0, separator);
     const auto message = separator == std::string_view::npos
         ? std::string_view{} : trim(source.substr(separator));
 
-    constexpr auto pushLiteral = static_cast<std::byte>(Opcode::pushLiteral);
-    constexpr auto returnTop = static_cast<std::byte>(Opcode::returnTop);
+    if (receiverLiteral == "true" || receiverLiteral == "false") {
+        const auto condition = receiverLiteral == "true" ? objects.trueObject : objects.falseObject;
+        return compileIfTrue(heap, objects, condition, message);
+    }
+
+    const auto value = parseSmallInteger(receiverLiteral);
     if (message.starts_with('+')) {
         const auto argument = parseSmallInteger(trim(message.substr(1)));
         const auto receiver = heap.newSmallInteger(objects.smallIntegerClass, value);
         const auto operand = heap.newSmallInteger(objects.smallIntegerClass, argument);
-        constexpr auto sendOne = static_cast<std::byte>(Opcode::sendOne);
         constexpr std::array bytecodes{pushLiteral, std::byte{0}, pushLiteral, std::byte{1},
                                        sendOne, std::byte{2}, returnTop};
         return heap.newCompiledMethod({}, std::array{receiver, operand, objects.additionSelector},

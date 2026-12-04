@@ -37,6 +37,12 @@ BootstrapObjects bootstrap(Heap& heap) {
         {}, {}, {}, std::to_underlying(Primitive::nextByte));
     heap.installMethod(terminalInputClass, nextByteSelector, nextByteMethod);
 
+    const auto stringClass = heap.newInstance({}, 0);
+    const auto byteAtSelector = heap.newInstance({}, 0);
+    const auto byteAtMethod = heap.newCompiledMethod(
+        {}, {}, {}, std::to_underlying(Primitive::stringByteAt));
+    heap.installMethod(stringClass, byteAtSelector, byteAtMethod);
+
     return {
         .smallIntegerClass = smallIntegerClass,
         .yourselfSelector = yourselfSelector,
@@ -46,6 +52,8 @@ BootstrapObjects bootstrap(Heap& heap) {
         .falseObject = falseObject,
         .standardInput = standardInput,
         .nextByteSelector = nextByteSelector,
+        .stringClass = stringClass,
+        .byteAtSelector = byteAtSelector,
     };
 }
 
