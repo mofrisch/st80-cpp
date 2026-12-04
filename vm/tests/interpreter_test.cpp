@@ -377,31 +377,38 @@ void readsUntilLineFeedOrEndOfInput() {
     const auto objects = st80::bootstrap(heap);
     const auto lineFeed = heap.newSmallInteger(objects.smallIntegerClass, 10);
     constexpr std::array code{
-        std::byte{0x20}, std::byte{0xD1}, // Send nextByte to standardInput.
-        std::byte{0x88}, std::byte{0x22}, std::byte{0xE3}, // Test a copy with == nil.
-        std::byte{0x98}, std::byte{0x7C}, // Return nil or skip the return.
-        std::byte{0x88}, std::byte{0x24}, std::byte{0xE5}, // Test a copy with = 10.
-        std::byte{0x98}, std::byte{0x7C}, // Return the line feed or skip the return.
-        std::byte{0x87}, std::byte{0xA3}, std::byte{0xF1}, // Discard the byte and jump back 15 bytes.
+        std::byte{0x20}, std::byte{0x21}, std::byte{0xD2}, // Push the buffer and read the next byte.
+        std::byte{0x88}, std::byte{0x23}, std::byte{0xE4}, // Test a copy with == nil.
+        std::byte{0x9A}, // Skip the return if there is another byte.
+        std::byte{0x87}, std::byte{0xD7}, std::byte{0x7C}, // Drop nil and return contents.
+        std::byte{0x88}, std::byte{0x25}, std::byte{0xE6}, // Test a copy with = 10.
+        std::byte{0x9A}, // Skip the return if the byte is not a line feed.
+        std::byte{0x87}, std::byte{0xD7}, std::byte{0x7C}, // Drop the line feed and return contents.
+        std::byte{0xE8}, std::byte{0x87}, // Send nextPutByte: and discard its result.
+        std::byte{0xA3}, std::byte{0xEB}, // Jump back 21 bytes to the start.
     };
-    const std::array literals{objects.standardInput, objects.nextByteSelector, objects.nilObject,
-                              objects.identitySelector, lineFeed, objects.equalitySelector};
-    const auto method = heap.newCompiledMethod({}, literals, code);
+    using Traits = std::istringstream::traits_type;
+    constexpr std::array cases{
+        std::pair{"x\nrest", Traits::to_int_type('r')},
+        std::pair{"x", Traits::eof()},
+    };
 
-    std::istringstream terminatedLine{"x\nrest"};
-    const st80::TerminalInput terminatedInput{terminatedLine, objects.smallIntegerClass, objects.nilObject};
-    const auto result = st80::executeMethod(heap, method, terminatedInput);
-    if (heap.classOf(result) != objects.smallIntegerClass || heap.smallIntegerValue(result) != 10) {
-        throw std::runtime_error("Expected the loop to return the line feed as SmallInteger 10");
-    }
-    if (terminatedLine.peek() != 'r') {
-        throw std::runtime_error("Expected the loop to leave the first byte after the line feed unread");
-    }
+    for (const auto& [source, expectedNext] : cases) {
+        const auto buffer = heap.newByteWriteBuffer(objects.byteWriteBufferClass, objects.stringClass);
+        const std::array literals{buffer, objects.standardInput, objects.nextByteSelector, objects.nilObject,
+                                  objects.identitySelector, lineFeed, objects.equalitySelector,
+                                  objects.contentsSelector, objects.nextPutByteSelector};
+        const auto method = heap.newCompiledMethod({}, literals, code);
+        std::istringstream stream{source};
+        const st80::TerminalInput input{stream, objects.smallIntegerClass, objects.nilObject};
 
-    std::istringstream unterminatedLine{"x"};
-    const st80::TerminalInput unterminatedInput{unterminatedLine, objects.smallIntegerClass, objects.nilObject};
-    if (st80::executeMethod(heap, method, unterminatedInput) != objects.nilObject) {
-        throw std::runtime_error("Expected the loop to return the bootstrap nil at end of input");
+        const auto result = st80::executeMethod(heap, method, input);
+        if (heap.classOf(result) != objects.stringClass || heap.stringValue(result) != "x") {
+            throw std::runtime_error("Expected the loop to return the Smalltalk String x");
+        }
+        if (stream.peek() != expectedNext) {
+            throw std::runtime_error("Expected the loop to stop reading at the line feed or end of input");
+        }
     }
 }
 
