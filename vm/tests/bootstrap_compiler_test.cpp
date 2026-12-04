@@ -169,7 +169,7 @@ void rejectsInvalidBootstrapExpressions() {
     for (const auto& [source, expectedError] : invalidExpressions) {
         try {
             static_cast<void>(st80::compileBootstrapExpression(heap, objects, source));
-        } catch (const std::runtime_error& error) {
+        } catch (const st80::BootstrapSourceError& error) {
             if (std::string_view{error.what()} == expectedError) {
                 continue;
             }
@@ -479,6 +479,9 @@ void loadReplMethods(Heap& heap, const st80::BootstrapObjects& objects) {
         heap, objects, objects.byteWriteBufferClass, readSmalltalkSource(ST80_READ_LINE_SOURCE_PATH)));
     loadIntegerPrintingMethods(heap, objects);
     static_cast<void>(st80::loadBootstrapMethod(
+        heap, objects, heap.classOf(objects.invalidExpression),
+        readSmalltalkSource(ST80_INVALID_EXPRESSION_PRINT_SOURCE_PATH)));
+    static_cast<void>(st80::loadBootstrapMethod(
         heap, objects, heap.classOf(objects.standardOutput), readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH)));
 }
 
@@ -533,6 +536,7 @@ void runsSmalltalkReplUntilEof() {
     constexpr std::array cases{
         std::pair{"1 + 2\n2 + 3", "st80v0.1> 3\nst80v0.1> 5\nst80v0.1> "},
         std::pair{"42+1\n", "st80v0.1> 43\nst80v0.1> "},
+        std::pair{"1 +\n42+1\n", "st80v0.1> Fehler: Ungültiger Ausdruck\nst80v0.1> 43\nst80v0.1> "},
         std::pair{"\n\n42+1\n", "st80v0.1> st80v0.1> st80v0.1> 43\nst80v0.1> "},
         std::pair{"", "st80v0.1> "},
     };
@@ -544,7 +548,7 @@ void runsSmalltalkReplUntilEof() {
             throw std::runtime_error("Smalltalk runFrom: must return the bootstrap nil at EOF");
         }
         if (output.str() != expected) {
-            throw std::runtime_error("Smalltalk runFrom: must print a prompt before each read and a result for each expression");
+            throw std::runtime_error("Smalltalk runFrom: must print each prompt, result, and source error");
         }
     }
 }

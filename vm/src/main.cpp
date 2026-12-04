@@ -36,6 +36,7 @@ int main() try {
     static_cast<void>(loadMethod(objects.smallIntegerClass, "printDigitOn.st"));
     static_cast<void>(loadMethod(objects.smallIntegerClass, "printOn.st"));
     static_cast<void>(loadMethod(objects.smallIntegerClass, "printString.st"));
+    static_cast<void>(loadMethod(heap.classOf(objects.invalidExpression), "invalidExpressionPrintString.st"));
     static_cast<void>(loadMethod(outputClass, "writeString.st"));
     static_cast<void>(loadMethod(outputClass, "printResultOf.st"));
     const auto runFrom = loadMethod(outputClass, "runFrom.st");

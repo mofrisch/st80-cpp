@@ -114,17 +114,17 @@ std::string_view readMethodArgument(std::string_view& source) {
 
 std::int64_t parseSmallInteger(std::string_view literal) {
     if (literal.empty()) {
-        throw std::runtime_error("Expected a decimal SmallInteger literal");
+        throw BootstrapSourceError("Expected a decimal SmallInteger literal");
     }
 
     const auto* literalEnd = literal.data() + literal.size();
     std::int64_t value{};
     const auto [end, error] = std::from_chars(literal.data(), literalEnd, value);
     if (error == std::errc::result_out_of_range) {
-        throw std::runtime_error("SmallInteger literal out of range");
+        throw BootstrapSourceError("SmallInteger literal out of range");
     }
     if (error != std::errc{} || end != literalEnd) {
-        throw std::runtime_error("Expected a decimal SmallInteger literal");
+        throw BootstrapSourceError("Expected a decimal SmallInteger literal");
     }
     return value;
 }
@@ -133,12 +133,12 @@ Oop compileIfTrue(Heap& heap, const BootstrapObjects& objects, Oop condition,
                   std::string_view message) {
     constexpr std::string_view selector = "ifTrue:";
     if (!message.starts_with(selector)) {
-        throw std::runtime_error("Expected ifTrue: after the Boolean literal");
+        throw BootstrapSourceError("Expected ifTrue: after the Boolean literal");
     }
 
     const auto block = trim(message.substr(selector.size()));
     if (!block.starts_with('[') || !block.ends_with(']')) {
-        throw std::runtime_error("Expected a bracketed block after ifTrue:");
+        throw BootstrapSourceError("Expected a bracketed block after ifTrue:");
     }
     const auto value = parseSmallInteger(trim(block.substr(1, block.size() - 2)));
     const auto result = heap.newSmallInteger(objects.smallIntegerClass, value);
@@ -608,7 +608,7 @@ Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,
     }
 
     if (!message.empty() && message != "yourself") {
-        throw std::runtime_error("Expected yourself or + after the SmallInteger literal");
+        throw BootstrapSourceError("Expected yourself or + after the SmallInteger literal");
     }
     const auto integer = heap.newSmallInteger(objects.smallIntegerClass, value);
     if (message.empty()) {

@@ -30,6 +30,7 @@ struct BootstrapObjects {
     Oop printOnSelector;
     Oop readLineFromSelector;
     Oop evaluateSelector;
+    Oop invalidExpression;
     Oop printStringSelector;
     Oop writeStringSelector;
     Oop printResultOfSelector;

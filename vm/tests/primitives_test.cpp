@@ -536,13 +536,31 @@ void rejectsInvalidBootstrapEvaluateInvocation() {
     expectPrimitiveError([&] {
         static_cast<void>(st80::tryPrimitive(heap, &heap, evaluate, string, {}, nullptr, nullptr, unbound));
     }, "String evaluate requires bootstrap expression bindings");
+}
 
-    const auto invalid = heap.newString(objects.stringClass, "invalid");
-    const auto invalidCaller = heap.newCompiledMethod(
-        {}, std::array{invalid, objects.evaluateSelector}, sendUnaryAndReturn);
+void returnsInvalidExpressionForRejectedSource() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    static_cast<void>(st80::bootstrap(heap));
+    for (const auto* source : {"1 +", "invalid", "9223372036854775808", "true", "true ifTrue: 42"}) {
+        const auto string = heap.newString(objects.stringClass, source);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{string, objects.evaluateSelector}, sendUnaryAndReturn);
+        if (st80::executeMethod(heap, caller) != objects.invalidExpression) {
+            throw std::runtime_error("String evaluate must return the bootstrap error object for " + std::string{source});
+        }
+    }
+}
+
+void propagatesBootstrapEvaluationRuntimeErrors() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto string = heap.newString(objects.stringClass, "9223372036854775807 + 1");
+    const auto caller = heap.newCompiledMethod(
+        {}, std::array{string, objects.evaluateSelector}, sendUnaryAndReturn);
     expectPrimitiveError([&] {
-        static_cast<void>(st80::executeMethod(heap, invalidCaller));
-    }, "Expected a decimal SmallInteger literal");
+        static_cast<void>(st80::executeMethod(heap, caller));
+    }, "SmallInteger addition overflow");
 }
 
 void readsUnsignedStringBytes() {
@@ -755,6 +773,8 @@ int main(int argc, char* argv[]) {
         TestCase{"rejectsInvalidStringSizeInvocation", rejectsInvalidStringSizeInvocation},
         TestCase{"evaluatesBootstrapExpressionsFromStrings", evaluatesBootstrapExpressionsFromStrings},
         TestCase{"rejectsInvalidBootstrapEvaluateInvocation", rejectsInvalidBootstrapEvaluateInvocation},
+        TestCase{"returnsInvalidExpressionForRejectedSource", returnsInvalidExpressionForRejectedSource},
+        TestCase{"propagatesBootstrapEvaluationRuntimeErrors", propagatesBootstrapEvaluationRuntimeErrors},
         TestCase{"readsUnsignedStringBytes", readsUnsignedStringBytes},
         TestCase{"declinesStringByteAtForInvalidOperands", declinesStringByteAtForInvalidOperands},
         TestCase{"rejectsOutOfBoundsStringByteAt", rejectsOutOfBoundsStringByteAt},

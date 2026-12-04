@@ -83,9 +83,12 @@ BootstrapObjects bootstrap(Heap& heap) {
     heap.installMethod(stringClass, sizeSelector, sizeMethod);
 
     const auto evaluateSelector = heap.newInstance({}, 0);
+    const auto invalidExpressionClass = heap.newInstance({}, 0);
+    const auto invalidExpression = heap.newInstance(invalidExpressionClass, 0);
     // Keep the expression compiler's bindings with this method so they survive another bootstrap.
     const auto evaluateMethod = heap.newCompiledMethod(
-        {}, std::array{smallIntegerClass, yourselfSelector, additionSelector, nilObject, trueObject, falseObject},
+        {}, std::array{smallIntegerClass, yourselfSelector, additionSelector, nilObject, trueObject, falseObject,
+                       invalidExpression},
         {}, std::to_underlying(Primitive::bootstrapEvaluate));
     heap.installMethod(stringClass, evaluateSelector, evaluateMethod);
 
@@ -139,6 +142,7 @@ BootstrapObjects bootstrap(Heap& heap) {
         .printOnSelector = heap.newInstance({}, 0),
         .readLineFromSelector = heap.newInstance({}, 0),
         .evaluateSelector = evaluateSelector,
+        .invalidExpression = invalidExpression,
         .printStringSelector = heap.newInstance({}, 0),
         .writeStringSelector = heap.newInstance({}, 0),
         .printResultOfSelector = heap.newInstance({}, 0),

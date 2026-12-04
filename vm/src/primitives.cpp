@@ -202,7 +202,7 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         }
 
         const auto bindings = heap.literals(method);
-        if (bindings.size() != 6) {
+        if (bindings.size() != 7) {
             throw std::runtime_error("String evaluate requires bootstrap expression bindings");
         }
         BootstrapObjects objects{};
@@ -212,7 +212,12 @@ std::optional<Oop> tryPrimitive(const Heap& heap, Heap* allocationHeap, Primitiv
         objects.nilObject = bindings[3];
         objects.trueObject = bindings[4];
         objects.falseObject = bindings[5];
-        const auto expression = compileBootstrapExpression(*allocationHeap, objects, heap.stringValue(receiver));
+        Oop expression;
+        try {
+            expression = compileBootstrapExpression(*allocationHeap, objects, heap.stringValue(receiver));
+        } catch (const BootstrapSourceError&) {
+            return bindings[6];
+        }
         return executeMethod(*allocationHeap, expression);
     }
     case Primitive::none:
