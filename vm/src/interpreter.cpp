@@ -122,6 +122,26 @@ Oop executeMethod(const Heap& heap, Heap* allocationHeap, const TerminalInput* i
             jumpIfFalse((opcode & 0x07) + 1);
             continue;
         }
+        if (inOpcodeRange(opcode, Opcode::longJump, 8)) {
+            const auto low = readByte("LongJump requires a jump offset");
+            // The Blue Book biases the high part of the displacement by four pages.
+            constexpr std::size_t offsetBias = 4 * 256;
+            const auto encodedOffset = ((opcode & 0x07) << 8) | low;
+            if (encodedOffset < offsetBias) {
+                const auto distance = offsetBias - encodedOffset;
+                if (distance > pc) {
+                    throw std::runtime_error("LongJump target out of range");
+                }
+                pc -= distance;
+            } else {
+                const auto distance = encodedOffset - offsetBias;
+                if (distance >= code.size() - pc) {
+                    throw std::runtime_error("LongJump target out of range");
+                }
+                pc += distance;
+            }
+            continue;
+        }
         if (inOpcodeRange(opcode, Opcode::longJumpIfFalse, 4)) {
             const auto low = readByte("JumpIfFalse requires a jump offset");
             jumpIfFalse(((opcode & 0x03) << 8) | low);

@@ -156,6 +156,52 @@ void rejectsInvalidConditionalJumps() {
     expectFailure(heap, jumpToNext, "JumpIfFalse requires a Boolean condition", std::array{Oop{}});
 }
 
+void jumpsBackwardsAndReturnsSmallInteger() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto answer = heap.newSmallInteger(objects.smallIntegerClass, 42);
+    const auto decoy = heap.newSmallInteger(objects.smallIntegerClass, 99);
+
+    constexpr std::array code{
+        std::byte{0x21}, std::byte{0x99}, // Skip the return of 42 on first entry.
+        std::byte{0x20}, std::byte{0x7C}, // Return literal 0 at offset 2.
+        std::byte{0xA3}, std::byte{0xFC}, // Jump from offset 6 back to offset 2.
+        std::byte{0x22}, std::byte{0x7C}, // Fall-through would return 99.
+    };
+    const auto method = heap.newCompiledMethod({}, std::array{answer, objects.falseObject, decoy}, code);
+
+    const auto result = st80::executeMethod(heap, method);
+    if (result != answer || heap.classOf(result) != objects.smallIntegerClass ||
+        heap.smallIntegerValue(result) != 42) {
+        throw std::runtime_error("Expected a backward long jump to return SmallInteger 42");
+    }
+}
+
+void jumpsForwardAndPreservesStack() {
+    Heap heap;
+    const auto answer = heap.newInstance({}, 0);
+    const auto decoy = heap.newInstance({}, 0);
+    constexpr std::array code{
+        std::byte{0x20},
+        std::byte{0xA4}, std::byte{0x02}, // Skip the decoy push and return.
+        std::byte{0x21}, std::byte{0x7C},
+        std::byte{0x7C},
+    };
+    const auto method = heap.newCompiledMethod({}, std::array{answer, decoy}, code);
+
+    expectResult(heap, method, answer, "A forward long jump must leave the stack unchanged");
+}
+
+void rejectsInvalidLongJumps() {
+    Heap heap;
+    constexpr auto targetOutOfRange = "LongJump target out of range";
+
+    expectFailure(heap, std::array{std::byte{0xA4}}, "LongJump requires a jump offset");
+    expectFailure(heap, std::array{std::byte{0xA3}, std::byte{0xFD}, returnTop}, targetOutOfRange);
+    expectFailure(heap, std::array{std::byte{0xA4}, std::byte{0x01}, returnTop}, targetOutOfRange);
+    expectFailure(heap, std::array{std::byte{0xA4}, std::byte{0x02}, returnTop}, targetOutOfRange);
+}
+
 void rejectsInvalidEntryBytecode() {
     Heap heap;
     const std::array literals{heap.newInstance({}, 0), heap.newInstance({}, 0)};
@@ -436,6 +482,9 @@ int main(int argc, char* argv[]) {
         TestCase{"jumpsWithLongConditionalOffset", jumpsWithLongConditionalOffset},
         TestCase{"consumesConditionalJumpOperand", consumesConditionalJumpOperand},
         TestCase{"rejectsInvalidConditionalJumps", rejectsInvalidConditionalJumps},
+        TestCase{"jumpsBackwardsAndReturnsSmallInteger", jumpsBackwardsAndReturnsSmallInteger},
+        TestCase{"jumpsForwardAndPreservesStack", jumpsForwardAndPreservesStack},
+        TestCase{"rejectsInvalidLongJumps", rejectsInvalidLongJumps},
         TestCase{"rejectsInvalidEntryBytecode", rejectsInvalidEntryBytecode},
         TestCase{"dispatchesOnCurrentReceiverClass", dispatchesOnCurrentReceiverClass},
         TestCase{"rejectsInvalidSends", rejectsInvalidSends},

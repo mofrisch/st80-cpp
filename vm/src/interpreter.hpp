@@ -18,6 +18,7 @@ enum class Opcode : unsigned char {
     doubleExtendedSend = 0x84,
     popTop = 0x87,
     jumpIfFalse = 0x98,      // Low three bits encode the forward offset minus one.
+    longJump = 0xA0,        // Opcode bits and the next byte encode a signed displacement.
     longJumpIfFalse = 0xAC,  // Low two bits and the following byte encode the offset.
     sendUnary = 0xD0,        // Low four bits select the selector literal.
     sendOne = 0xE0           // Low four bits select the selector literal.
