@@ -194,7 +194,7 @@ BootstrapScanner loadBootstrapScanner(Heap& heap, const BootstrapObjects& object
 
 namespace {
 
-Oop compileInputMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
+Oop compileBootstrapMethod(Heap& heap, const BootstrapObjects& objects, std::string_view source) {
     constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     if (readIdentifier(source).empty() || !source.starts_with(':')) {
         throw std::runtime_error(invalidMethod);
@@ -244,41 +244,75 @@ Oop compileInputMethod(Heap& heap, const BootstrapObjects& objects, std::string_
         }
         return static_cast<unsigned>(found - localNames.begin()) + 1;
     };
+    const auto emitLocal = [&](std::string_view name) {
+        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
+    };
+    const auto emitIntegerLiteral = [&](std::string_view literal) {
+        const auto value = parseSmallInteger(literal);
+        const auto index = appendLiteral({});
+        integerLiterals.emplace_back(index, value);
+        emitPushLiteral(bytecodes, index);
+    };
+    const auto emitNextInteger = [&](std::string_view& text) {
+        text = trim(text);
+        const auto literal = text.substr(0, text.find_first_of(" \t\r\n\f\v.])"));
+        text.remove_prefix(literal.size());
+        emitIntegerLiteral(literal);
+    };
     const auto emitExpression = [&](std::string_view& text, std::string_view name) {
-        if (name == "self") {
+        if (name.empty()) {
+            if (text.empty()) {
+                throw std::runtime_error(invalidMethod);
+            }
+            emitNextInteger(text);
+        } else if (name == "self") {
             bytecodes.push_back(encode(Opcode::pushReceiver));
             const auto selector = readIdentifier(text);
             if (selector == "contents") {
                 emitSend(bytecodes, objectLiteral(objects.contentsSelector), 0);
             } else if (selector == "nextPutByte" && consumePrefix(text, ":")) {
-                const auto value = localSlot(readIdentifier(text));
-                emitTemporary(bytecodes, value, Opcode::pushTemporary, 16, Opcode::extendedPush);
+                emitLocal(readIdentifier(text));
                 emitSend(bytecodes, objectLiteral(objects.nextPutByteSelector), 1);
             } else {
                 throw std::runtime_error(invalidMethod);
             }
         } else if (name == argument) {
-            if (readIdentifier(text) != "nextByte") {
+            bytecodes.push_back(encode(Opcode::pushTemporary));
+            const auto selector = readIdentifier(text);
+            if (selector == "nextByte") {
+                bytecodes.push_back(encode(Opcode::sendUnary));
+            } else if (selector == "size") {
+                emitSend(bytecodes, objectLiteral(objects.sizeSelector), 0);
+            } else if (selector == "byteAt" && consumePrefix(text, ":")) {
+                emitLocal(readIdentifier(text));
+                emitSend(bytecodes, objectLiteral(objects.byteAtSelector), 1);
+            } else if (!selector.empty()) {
                 throw std::runtime_error(invalidMethod);
             }
-            bytecodes.insert(bytecodes.end(), {encode(Opcode::pushTemporary), encode(Opcode::sendUnary)});
         } else {
-            emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
+            emitLocal(name);
+            if (consumePrefix(text, "+")) {
+                const auto selector = objectLiteral(objects.additionSelector);
+                emitNextInteger(text);
+                emitSend(bytecodes, selector, 1);
+            }
         }
     };
 
-    const auto emitIntegerComparison = [&](std::string_view name, std::string_view integer) {
+    const auto emitIntegerComparison = [&](std::string_view name, std::string_view operand) {
         const auto equalitySelector = objectLiteral(objects.equalitySelector);
-        const auto value = parseSmallInteger(trim(integer));
-        const auto literalIndex = appendLiteral({});
-        integerLiterals.emplace_back(literalIndex, value);
-        emitTemporary(bytecodes, localSlot(name), Opcode::pushTemporary, 16, Opcode::extendedPush);
-        emitPushLiteral(bytecodes, literalIndex);
+        emitLocal(name);
+        operand = trim(operand);
+        if (std::ranges::find(localNames, operand) != localNames.end()) {
+            emitLocal(operand);
+        } else {
+            emitIntegerLiteral(operand);
+        }
         emitSend(bytecodes, equalitySelector, 1);
     };
 
     const auto emitGuard = [&](std::string_view& text) {
-        constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = integer) before ifTrue: [^expression]";
+        constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = operand) before ifTrue: [^expression]";
         const auto conditionEnd = text.find(')');
         if (conditionEnd == std::string_view::npos) {
             throw std::runtime_error(invalidGuard);
@@ -295,7 +329,7 @@ Oop compileInputMethod(Heap& heap, const BootstrapObjects& objects, std::string_
             if (trim(condition) != "nil") {
                 throw std::runtime_error(invalidGuard);
             }
-            emitTemporary(bytecodes, localSlot(tested), Opcode::pushTemporary, 16, Opcode::extendedPush);
+            emitLocal(tested);
             emitPushLiteral(bytecodes, objectLiteral(objects.nilObject));
             emitSend(bytecodes, objectLiteral(objects.identitySelector), 1);
         } else if (consumePrefix(condition, "=")) {
@@ -337,7 +371,7 @@ Oop compileInputMethod(Heap& heap, const BootstrapObjects& objects, std::string_
     };
 
     const auto emitWhileTrue = [&] {
-        constexpr auto invalidLoop = "Expected [temporary = integer] or [true] before whileTrue: [statements]";
+        constexpr auto invalidLoop = "Expected [temporary = operand] or [true] before whileTrue: [statements]";
         constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
         const auto conditionEnd = source.find(']');
         if (conditionEnd == std::string_view::npos) {
@@ -404,12 +438,12 @@ Oop compileInputMethod(Heap& heap, const BootstrapObjects& objects, std::string_
 
 BootstrapMethod loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects,
                                     std::string_view source) {
-    return installBootstrapMethod(heap, compileInputMethod(heap, objects, source));
+    return installBootstrapMethod(heap, compileBootstrapMethod(heap, objects, source));
 }
 
 Oop loadBootstrapMethod(Heap& heap, const BootstrapObjects& objects, Oop klass,
                         std::string_view source) {
-    return installBootstrapMethod(heap, klass, compileInputMethod(heap, objects, source));
+    return installBootstrapMethod(heap, klass, compileBootstrapMethod(heap, objects, source));
 }
 
 Oop compileBootstrapExpression(Heap& heap, const BootstrapObjects& objects,

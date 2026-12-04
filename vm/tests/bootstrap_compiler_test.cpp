@@ -313,6 +313,39 @@ void loadsReadLineFromSmalltalkSource() {
     }
 }
 
+void loadsWriteStringFromSmalltalkSource() {
+    Heap heap;
+    const auto objects = st80::bootstrap(heap);
+    const auto klass = heap.classOf(objects.standardOutput);
+    const auto selector = st80::loadBootstrapMethod(
+        heap, objects, klass, readSmalltalkSource(ST80_WRITE_STRING_SOURCE_PATH));
+    const auto method = heap.lookupMethod(klass, selector);
+    constexpr std::array bytecodes{
+        std::byte{0x21}, std::byte{0x69}, // Initialize index to zero.
+        std::byte{0x10}, std::byte{0xD2}, std::byte{0x6A}, // Store the string size.
+        std::byte{0x11}, std::byte{0x12}, std::byte{0xE3}, // Compare index with count.
+        std::byte{0x99}, std::byte{0x10}, std::byte{0x7C}, // Return the original string when done.
+        std::byte{0x11}, std::byte{0x25}, std::byte{0xE4}, std::byte{0x69}, // Increment index.
+        std::byte{0x10}, std::byte{0x11}, std::byte{0xE6}, std::byte{0x6B}, // Read the byte at index.
+        std::byte{0x70}, std::byte{0x13}, std::byte{0xE7}, std::byte{0x87}, // Write and discard the result.
+        std::byte{0xA3}, std::byte{0xEC}, // Jump back to compare index with count.
+    };
+    if (!method || !std::ranges::equal(heap.bytecodes(*method), bytecodes)) {
+        throw std::runtime_error("Expected the Blue Book bytecodes for writeString: on the terminal output class");
+    }
+
+    constexpr std::array cases{std::string_view{"3\n"}, std::string_view{}, std::string_view{"\0\xff", 2}};
+    for (const auto text : cases) {
+        const auto string = heap.newString(objects.stringClass, text);
+        const auto caller = heap.newCompiledMethod(
+            {}, std::array{objects.standardOutput, string, selector}, sendOneAndReturn);
+        std::ostringstream output;
+        if (st80::executeMethod(heap, caller, output) != string || output.str() != text) {
+            throw std::runtime_error("writeString: must write the exact string bytes and return the input string");
+        }
+    }
+}
+
 constexpr std::string_view loopMethodStart = "skipXsFrom: input | byte | byte := input nextByte. ";
 constexpr std::array readIntoByte{pushFirstArgument, sendUnary, std::byte{0x69}};
 constexpr std::array returnByte{std::byte{0x11}, returnTop};
@@ -426,7 +459,7 @@ void expectInputMethodRejection(std::string_view source, std::string_view expect
 }
 
 void rejectsMalformedIfTrueNilGuard() {
-    constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = integer) before ifTrue: [^expression]";
+    constexpr auto invalidGuard = "Expected (temporary == nil) or (temporary = operand) before ifTrue: [^expression]";
     constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     constexpr std::array cases{
         std::pair{"( == nil) ifTrue: [ ^byte ]. ^byte", invalidGuard},
@@ -447,7 +480,7 @@ void rejectsMalformedIfTrueNilGuard() {
 }
 
 void rejectsMalformedWhileTrueSource() {
-    constexpr auto invalidLoop = "Expected [temporary = integer] or [true] before whileTrue: [statements]";
+    constexpr auto invalidLoop = "Expected [temporary = operand] or [true] before whileTrue: [statements]";
     constexpr auto invalidBody = "Expected a period or closing bracket in whileTrue: body";
     constexpr auto invalidMethod = "Expected a one-argument input method with an explicit return";
     constexpr std::array cases{
@@ -540,6 +573,8 @@ void rejectsInvalidBootstrapMethodSource() {
         "readLineFrom: input\n    ^self unknownSelector",
         "readLineFrom: input\n    ^self nextPutByte",
         "readLineFrom: input\n    ^self nextPutByte: missingTemporary",
+        "writeString: text\n    ^text byteAt",
+        "writeString: text\n    ^text byteAt: missingIndex",
         "secondByteFrom: input\n    input nextByte\n    ^input nextByte",
         "secondByteFrom: input\n    input nextByte.",
         "secondByteFrom: input\n    ^input nextByte. input nextByte",
@@ -602,6 +637,7 @@ int main(int argc, char* argv[]) {
         TestCase{"compilesThreeInputStatements", compilesThreeInputStatements},
         TestCase{"loadsReadByteFromSmalltalkSource", loadsReadByteFromSmalltalkSource},
         TestCase{"loadsReadLineFromSmalltalkSource", loadsReadLineFromSmalltalkSource},
+        TestCase{"loadsWriteStringFromSmalltalkSource", loadsWriteStringFromSmalltalkSource},
         TestCase{"compilesIfTrueNilGuardInLoadedMethod", compilesIfTrueNilGuardInLoadedMethod},
         TestCase{"compilesIfTrueNilGuardInsideWhileTrue", compilesIfTrueNilGuardInsideWhileTrue},
         TestCase{"compilesIfTrueNilGuardWithExtendedSends", compilesIfTrueNilGuardWithExtendedSends},
